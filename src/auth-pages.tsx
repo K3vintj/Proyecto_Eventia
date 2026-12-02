@@ -1,5 +1,7 @@
-import { useEffect, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react'
-import { forgotPassword, login, register, resetPassword, takeLoginNotice, validateResetToken, setLoginNotice } from './auth-api'
+import { useEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react'
+import { chooseSignupRole, continueWithGoogle, forgotPassword, login, register, resetPassword, setLoginNotice, takeLoginNotice, validateResetToken, verifyEmailChange } from './auth-api'
+import { AccountRoleCards, clearSignupRole, readSignupRole, writeSignupRole, type AccountRole } from './account-role-cards'
+import { GoogleButton } from './google-button'
 import { Logo } from './logo'
 import { safeCategoryReturn } from './navigation'
 import type { SessionUser } from './session'
@@ -9,7 +11,7 @@ type Navigate = (path: string, options?: { replace?: boolean }) => void
 type AuthPagesProps = {
   path: string
   onNavigate: Navigate
-  onAuthenticated: (user: SessionUser) => void
+  onAuthenticated: (user: SessionUser, options?: { toProfile?: boolean }) => void
   onSignedOut: () => void
 }
 
@@ -25,9 +27,10 @@ const withReturn = (path: string) => {
   return `${path}?next=${encodeURIComponent(next)}`
 }
 
-const AuthShell = ({ title, children, onNavigate }: { title: string; children: ReactNode; onNavigate: Navigate }) => (
+const AuthShell = ({ title, children, onNavigate, backPath, onBack, wide = false }: { title: string; children: ReactNode; onNavigate: Navigate; backPath?: string; onBack?: () => void; wide?: boolean }) => (
   <main className="login-screen">
-    <div className="login-card">
+    <div className={wide ? 'login-card is-wide' : 'login-card'}>
+      {backPath ? <a className="auth-back" href={backPath} aria-label="Regresar" onClick={(event) => { if (onBack) { event.preventDefault(); onBack(); return } go(event, backPath, onNavigate) }}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M19 12H5" /><path d="m12 19-7-7 7-7" /></svg></a> : null}
       <a href="/" onClick={(event) => go(event, '/', onNavigate)}><Logo /></a>
       <h1>{title}</h1>
       {children}
@@ -58,9 +61,10 @@ const TextField = ({ id, label, type = 'text', value, autoComplete, onChange, er
 )
 
 export const AuthPages = ({ path, onNavigate, onAuthenticated, onSignedOut }: AuthPagesProps) => {
-  if (path === '/registro') return <RegisterPage onNavigate={onNavigate} onAuthenticated={onAuthenticated} />
+  if (path === '/registro' || path === '/registro/cuenta') return <RegisterFlow path={path} onNavigate={onNavigate} onAuthenticated={onAuthenticated} />
   if (path === '/recuperar') return <ForgotPage onNavigate={onNavigate} />
   if (path.startsWith('/restablecer/')) return <ResetPage token={decodeURIComponent(path.slice('/restablecer/'.length))} onNavigate={onNavigate} onSignedOut={onSignedOut} />
+  if (path.startsWith('/verificar-correo/')) return <VerifyEmailPage token={decodeURIComponent(path.slice('/verificar-correo/'.length))} onNavigate={onNavigate} />
   return <LoginPage onNavigate={onNavigate} onAuthenticated={onAuthenticated} />
 }
 
@@ -109,15 +113,60 @@ const LoginPage = ({ onNavigate, onAuthenticated }: { onNavigate: Navigate; onAu
   )
 }
 
-const RegisterPage = ({ onNavigate, onAuthenticated }: { onNavigate: Navigate; onAuthenticated: (user: SessionUser) => void }) => {
+const RegisterFlow = ({ path, onNavigate, onAuthenticated }: { path: string; onNavigate: Navigate; onAuthenticated: (user: SessionUser, options?: { toProfile?: boolean }) => void }) => {
+  const [role, setRole] = useState<AccountRole | ''>(readSignupRole)
+  const returnToForm = useRef(false)
+
+  useEffect(() => {
+    if (path === '/registro/cuenta' && !role) onNavigate('/registro', { replace: true })
+  }, [onNavigate, path, role])
+
+  const handleSelect = (nextRole: AccountRole) => {
+    setRole(nextRole)
+    writeSignupRole(nextRole)
+  }
+
+  const handleBack = () => {
+    if (returnToForm.current && role) {
+      returnToForm.current = false
+      onNavigate(withReturn('/registro/cuenta'))
+      return
+    }
+    clearSignupRole()
+    setRole('')
+    if (window.history.length > 1) {
+      window.history.back()
+      return
+    }
+    onNavigate('/categorias')
+  }
+
+  return (
+    <>
+      {path === '/registro' ? (
+        <AuthShell title="¿Cómo quieres utilizar Eventia?" onNavigate={onNavigate} backPath="/categorias" onBack={handleBack} wide>
+          <p>Elige cómo vas a usar Eventia. El rol de administrador no está disponible en el registro.</p>
+          <AccountRoleCards role={role} onSelect={handleSelect} />
+          <button className="auth-submit" type="button" disabled={!role} onClick={() => { if (!role) return; onNavigate(withReturn('/registro/cuenta')) }}>Continuar</button>
+          <p className="auth-switch">¿Ya tienes una cuenta? <a className="auth-link" href={withReturn('/ingresar')} onClick={(event) => { clearSignupRole(); setRole(''); go(event, withReturn('/ingresar'), onNavigate) }}>Iniciar sesión</a></p>
+        </AuthShell>
+      ) : null}
+      <div hidden={path !== '/registro/cuenta'}>
+        {role ? <RegisterPage role={role} onNavigate={onNavigate} onAuthenticated={onAuthenticated} onChangeRole={() => { returnToForm.current = true; onNavigate(withReturn('/registro')) }} /> : null}
+      </div>
+    </>
+  )
+}
+
+const RegisterPage = ({ role, onNavigate, onAuthenticated, onChangeRole }: { role: AccountRole; onNavigate: Navigate; onAuthenticated: (user: SessionUser, options?: { toProfile?: boolean }) => void; onChangeRole: () => void }) => {
   const [fullName, setFullName] = useState('')
   const [email, setEmail] = useState('')
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
-  const [role, setRole] = useState<'cliente' | 'proveedor'>(() => new URLSearchParams(window.location.search).get('tipo') === 'proveedor' ? 'proveedor' : 'cliente')
   const [acceptedTerms, setAcceptedTerms] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [isGoogleBusy, setIsGoogleBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [fields, setFields] = useState<Record<string, string>>({})
 
@@ -128,7 +177,8 @@ const RegisterPage = ({ onNavigate, onAuthenticated }: { onNavigate: Navigate; o
     setFields({})
     try {
       const result = await register({ fullName, email, username, password, confirmPassword, role, acceptedTerms })
-      onAuthenticated(result.user)
+      clearSignupRole()
+      onAuthenticated(result.user, { toProfile: true })
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'No se pudo crear la cuenta.')
       setFields((error as Error & { fields?: Record<string, string> }).fields || {})
@@ -138,8 +188,10 @@ const RegisterPage = ({ onNavigate, onAuthenticated }: { onNavigate: Navigate; o
   }
 
   return (
-    <AuthShell title="Crear cuenta" onNavigate={onNavigate}>
+    <AuthShell title="Crear cuenta" onNavigate={onNavigate} backPath="/categorias" onBack={() => { clearSignupRole(); onNavigate('/categorias') }}>
       <p>Regístrate como cliente o proveedor. Las cuentas de administración no se crean desde aquí.</p>
+      <p className="auth-status">Tipo de cuenta: {role === 'proveedor' ? 'Proveedor' : 'Cliente'} — <button type="button" className="auth-link" onClick={onChangeRole}>Cambiar</button></p>
+      {fields.role ? <small className="auth-field-error">{fields.role}</small> : null}
       {message ? <p className="auth-error" role="alert">{message}</p> : null}
       <form className="auth-form" onSubmit={handleSubmit}>
         <TextField id="register-name" label="Nombre completo" autoComplete="name" value={fullName} onChange={setFullName} error={fields.fullName} />
@@ -147,19 +199,58 @@ const RegisterPage = ({ onNavigate, onAuthenticated }: { onNavigate: Navigate; o
         <TextField id="register-username" label="Nombre de usuario" autoComplete="username" value={username} onChange={setUsername} error={fields.username} />
         <PasswordField id="register-password" label="Contraseña" autoComplete="new-password" value={password} onChange={setPassword} error={fields.password} />
         <PasswordField id="register-confirm" label="Confirmar contraseña" autoComplete="new-password" value={confirmPassword} onChange={setConfirmPassword} error={fields.confirmPassword} />
-        <div className="auth-field">
-          <span>Tipo de cuenta</span>
-          <div className="auth-choice" role="group" aria-label="Tipo de cuenta">
-            <button type="button" className={role === 'cliente' ? 'active' : ''} aria-pressed={role === 'cliente'} onClick={() => setRole('cliente')}>Cliente</button>
-            <button type="button" className={role === 'proveedor' ? 'active' : ''} aria-pressed={role === 'proveedor'} onClick={() => setRole('proveedor')}>Proveedor</button>
-          </div>
-          {fields.role ? <small className="auth-field-error">{fields.role}</small> : null}
-        </div>
         <label className="auth-check"><input type="checkbox" checked={acceptedTerms} onChange={(event) => setAcceptedTerms(event.target.checked)} /> Acepto los términos y condiciones</label>
         {fields.acceptedTerms ? <small className="auth-field-error">{fields.acceptedTerms}</small> : null}
         <button className="auth-submit" type="submit" disabled={isSubmitting}>{isSubmitting ? 'Creando cuenta…' : 'Crear cuenta'}</button>
       </form>
+      <GoogleButton onMessage={setMessage} onCredential={async (credential) => {
+        setIsGoogleBusy(true)
+        setMessage('')
+        try {
+          const result = await continueWithGoogle(credential)
+          const user = result.status === 'authenticated' ? result.user : (await chooseSignupRole(role)).user
+          if (result.status === 'authenticated' && user.role !== role) {
+            setMessage(user.role === 'proveedor' ? 'Esta cuenta de Google ya es de proveedor. Abrimos el perfil de tu empresa.' : 'Esta cuenta de Google ya es de cliente. Abrimos Mi perfil.')
+          }
+          clearSignupRole()
+          onAuthenticated(user, { toProfile: true })
+        } catch (error) {
+          setMessage(error instanceof Error ? error.message : 'No se pudo continuar con Google.')
+        } finally {
+          setIsGoogleBusy(false)
+        }
+      }} />
+      {isGoogleBusy ? <p className="auth-status" role="status">Comprobando Google…</p> : null}
       <p className="auth-switch">¿Ya tienes cuenta? <a className="auth-link" href={withReturn('/ingresar')} onClick={(event) => go(event, withReturn('/ingresar'), onNavigate)}>Iniciar sesión</a></p>
+    </AuthShell>
+  )
+}
+
+const VerifyEmailPage = ({ token, onNavigate }: { token: string; onNavigate: Navigate }) => {
+  const [message, setMessage] = useState('Comprobando el enlace…')
+  const [isError, setIsError] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    verifyEmailChange(token)
+      .then((result) => {
+        if (!active) return
+        setMessage(result.message)
+      })
+      .catch((error: unknown) => {
+        if (!active) return
+        setIsError(true)
+        setMessage(error instanceof Error ? error.message : 'No se pudo verificar el correo.')
+      })
+    return () => {
+      active = false
+    }
+  }, [token])
+
+  return (
+    <AuthShell title="Verificar correo" onNavigate={onNavigate}>
+      <p className={isError ? 'auth-error' : 'auth-success'} role={isError ? 'alert' : 'status'}>{message}</p>
+      <p className="auth-switch"><a className="auth-link" href="/ingresar" onClick={(event) => go(event, '/ingresar', onNavigate)}>Volver a iniciar sesión</a></p>
     </AuthShell>
   )
 }

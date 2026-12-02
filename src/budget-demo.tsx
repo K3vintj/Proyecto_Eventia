@@ -80,7 +80,7 @@ const headingFor = (phase: Phase) => {
 
 const CursorMark = () => (
   <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
-    <path d="M5 3.5 19 12.2 11.6 13.4 9.2 20.5 5 3.5Z" fill="#14213d" stroke="#fff" strokeWidth="1.4" strokeLinejoin="round" />
+    <path d="M5 3.5 19 12.2 11.6 13.4 9.2 20.5 5 3.5Z" fill="#2C170D" stroke="#fff" strokeWidth="1.4" strokeLinejoin="round" />
   </svg>
 )
 
@@ -101,11 +101,11 @@ const onScreen = (stage: HTMLElement) => {
   return visible > Math.min(box.height, viewport) * 0.35
 }
 
-export const BudgetGuide = () => {
+export const BudgetGuide = ({ onExplore }: { onExplore?: () => void }) => {
   const handleExplore = (event: MouseEvent<HTMLAnchorElement>) => {
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0 || !onExplore) return
     event.preventDefault()
-    document.getElementById('explorar')?.scrollIntoView({ behavior: 'smooth' })
+    onExplore()
   }
 
   return (
@@ -120,7 +120,7 @@ export const BudgetGuide = () => {
           <li>Confirmar las partidas no contrata ningún servicio.</li>
           <li>La contratación se formaliza al aceptar una cotización.</li>
         </ul>
-        <a className="guide-explore" href="#explorar" onClick={handleExplore}>Ver las categorías</a>
+        <a className="guide-explore" href="/categorias" onClick={handleExplore}>Ver las categorías</a>
       </div>
     </div>
   )
@@ -224,7 +224,7 @@ export const BudgetDemo = () => {
 
   return (
     <div className="quote-demo space-demo budget-demo">
-      <p className="quote-demo-summary">Demostración con datos ficticios. El monto se separa por categoría y se confirma en la planificación, sin contratar.</p>
+      <p className="quote-demo-summary">Guía educativa con datos ficticios. No es el presupuesto real de tu evento.</p>
       <div className={`quote-demo-stage ${phase === 'reset' ? 'is-resetting' : ''}`} ref={stageRef} data-scene={phase} inert>
         <aside className="quote-demo-side">
           <Logo />

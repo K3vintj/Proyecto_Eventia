@@ -589,6 +589,7 @@ const ensurePlanningColumns = async () => {
   await addColumn('quote_requests', 'event_id', 'INT UNSIGNED NULL')
   await addColumn('quote_requests', 'notes', "VARCHAR(500) NOT NULL DEFAULT ''")
   await addColumn('quote_requests', 'status', "VARCHAR(20) NOT NULL DEFAULT 'recibida'")
+  await pool.query("ALTER TABLE quote_requests MODIFY status VARCHAR(40) NOT NULL DEFAULT 'recibida'")
   await addColumn('planner_items', 'event_id', 'INT UNSIGNED NULL')
   await addColumn('planner_items', 'estimated_cents', 'INT UNSIGNED NULL')
   if (!(await indexExists('quote_requests', 'quote_client_lookup'))) {
@@ -623,6 +624,29 @@ const ensurePlanningColumns = async () => {
   }
   await addColumn('planner_items', 'selection_json', 'TEXT NULL')
   await addColumn('quote_requests', 'selection_json', 'TEXT NULL')
+  await addColumn('quote_requests', 'issued_amount_cents', 'INT UNSIGNED NULL')
+  await addColumn('quote_requests', 'currency', "CHAR(3) NOT NULL DEFAULT 'MXN'")
+  await addColumn('quote_requests', 'conditions_text', "VARCHAR(1000) NOT NULL DEFAULT ''")
+  await addColumn('quote_requests', 'offer_detail', "VARCHAR(1000) NOT NULL DEFAULT ''")
+  await addColumn('quote_requests', 'valid_until', 'DATE NULL')
+  await addColumn('quote_requests', 'issued_at', 'DATETIME NULL')
+  await pool.query(`CREATE TABLE IF NOT EXISTS quote_versions (
+    id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    quote_id INT UNSIGNED NOT NULL,
+    version_number INT UNSIGNED NOT NULL,
+    amount_cents INT UNSIGNED NOT NULL,
+    currency CHAR(3) NOT NULL DEFAULT 'MXN',
+    conditions_text VARCHAR(1000) NOT NULL,
+    offer_detail VARCHAR(1000) NOT NULL DEFAULT '',
+    valid_until DATE NULL,
+    author_id INT UNSIGNED NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'vigente',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY quote_version_number (quote_id, version_number),
+    KEY quote_versions_quote (quote_id, status),
+    CONSTRAINT quote_versions_quote FOREIGN KEY (quote_id) REFERENCES quote_requests (id) ON DELETE CASCADE,
+    CONSTRAINT quote_versions_author FOREIGN KEY (author_id) REFERENCES users (id) ON DELETE CASCADE
+  )`)
   await addColumn('service_images', 'package_id', 'INT UNSIGNED NULL')
   if (!(await indexExists('service_images', 'service_images_package'))) {
     await pool.query('ALTER TABLE service_images ADD CONSTRAINT service_images_package FOREIGN KEY (package_id) REFERENCES banquet_packages (id) ON DELETE CASCADE')
@@ -653,12 +677,59 @@ const ensurePlanningColumns = async () => {
     CONSTRAINT contract_service FOREIGN KEY (service_id) REFERENCES services (id) ON DELETE CASCADE,
     CONSTRAINT contract_quote FOREIGN KEY (quote_id) REFERENCES quote_requests (id) ON DELETE SET NULL
   )`)
+  await addColumn('service_contracts', 'quote_version_id', 'INT UNSIGNED NULL')
+  await addColumn('service_contracts', 'cancel_reason', "VARCHAR(500) NOT NULL DEFAULT ''")
+  if (!(await indexExists('service_contracts', 'contract_version'))) {
+    await pool.query('ALTER TABLE service_contracts ADD CONSTRAINT contract_version FOREIGN KEY (quote_version_id) REFERENCES quote_versions (id) ON DELETE SET NULL')
+  }
   if (!(await indexExists('service_images', 'service_images_style'))) {
     await pool.query('ALTER TABLE service_images ADD CONSTRAINT service_images_style FOREIGN KEY (style_id) REFERENCES decoration_styles (id) ON DELETE SET NULL')
   }
   if (!(await indexExists('service_images', 'service_images_decoration_package'))) {
     await pool.query('ALTER TABLE service_images ADD CONSTRAINT service_images_decoration_package FOREIGN KEY (decoration_package_id) REFERENCES decoration_packages (id) ON DELETE CASCADE')
   }
+  await pool.query(`CREATE TABLE IF NOT EXISTS notifications (
+    id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    user_id INT UNSIGNED NOT NULL,
+    type VARCHAR(40) NOT NULL,
+    title VARCHAR(160) NOT NULL,
+    body VARCHAR(500) NOT NULL,
+    payload_json TEXT NULL,
+    read_at DATETIME NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    KEY notifications_user (user_id, read_at, id),
+    CONSTRAINT notifications_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+  )`)
+}
+
+const ensureAccountColumns = async () => {
+  await addColumn('users', 'first_name', 'VARCHAR(80) NULL')
+  await addColumn('users', 'last_name', 'VARCHAR(80) NULL')
+  await addColumn('users', 'state_name', 'VARCHAR(80) NULL')
+  await addColumn('users', 'municipality', 'VARCHAR(120) NULL')
+  await addColumn('users', 'google_sub', 'VARCHAR(64) NULL')
+  await addColumn('users', 'email_verified', 'TINYINT(1) NOT NULL DEFAULT 0')
+  await addColumn('users', 'profile_complete', 'TINYINT(1) NOT NULL DEFAULT 1')
+  await pool.query('ALTER TABLE users MODIFY password_hash VARCHAR(255) NULL')
+  if (!(await indexExists('users', 'users_google_sub'))) {
+    await pool.query('ALTER TABLE users ADD UNIQUE KEY users_google_sub (google_sub)')
+  }
+  await addColumn('provider_profiles', 'category_slug', "VARCHAR(40) NOT NULL DEFAULT ''")
+  await addColumn('provider_profiles', 'address', "VARCHAR(200) NOT NULL DEFAULT ''")
+  await addColumn('provider_profiles', 'logo_url', 'VARCHAR(500) NULL')
+  await addColumn('provider_profiles', 'socials_json', 'TEXT NULL')
+  await pool.query(`CREATE TABLE IF NOT EXISTS email_changes (
+    id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    user_id INT UNSIGNED NOT NULL,
+    new_email VARCHAR(190) NOT NULL,
+    token_hash CHAR(64) NOT NULL,
+    expires_at DATETIME NOT NULL,
+    used_at DATETIME NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY email_changes_token (token_hash),
+    KEY email_changes_user (user_id),
+    CONSTRAINT email_changes_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+  )`)
 }
 
 export const prepareDatabase = async () => {
@@ -667,6 +738,7 @@ export const prepareDatabase = async () => {
   await root.end()
   for (const statement of statements) await pool.query(statement)
   await ensurePlanningColumns()
+  await ensureAccountColumns()
   for (const [fromSlug, toSlug] of categoryRenames) {
     const [target] = await pool.query('SELECT id FROM categories WHERE slug = ? LIMIT 1', [toSlug])
     if (target.length > 0) continue
@@ -726,30 +798,59 @@ export const prepareDatabase = async () => {
   }
 }
 
-export const publicUserSelect = `SELECT u.id, u.full_name, u.email, u.username, u.role, u.avatar_url, u.phone,
-  p.business_name, p.city, p.description, p.is_complete
+const readSocials = (value) => {
+  const empty = { instagram: '', facebook: '', website: '' }
+  if (!value) return empty
+  try {
+    const parsed = typeof value === 'string' ? JSON.parse(value) : value
+    return {
+      instagram: String(parsed.instagram || ''),
+      facebook: String(parsed.facebook || ''),
+      website: String(parsed.website || ''),
+    }
+  } catch {
+    return empty
+  }
+}
+
+export const publicUserSelect = `SELECT u.id, u.full_name, u.first_name, u.last_name, u.email, u.username, u.role,
+  u.avatar_url, u.phone, u.state_name, u.municipality, u.email_verified, u.profile_complete,
+  (u.password_hash IS NOT NULL) AS has_password, (u.google_sub IS NOT NULL) AS has_google,
+  p.business_name, p.city, p.description, p.is_complete, p.category_slug, p.address, p.logo_url, p.socials_json
   FROM users u
   LEFT JOIN provider_profiles p ON p.user_id = u.id`
 
 export const toPublicUser = (row) => {
   if (!row) return null
-  const words = String(row.full_name).trim().split(/\s+/).slice(0, 2)
+  const words = String(row.full_name || '').trim().split(/\s+/).slice(0, 2)
   const initials = words.map((word) => word[0]?.toUpperCase() || '').join('') || 'EV'
   return {
     id: row.id,
     name: row.full_name,
+    firstName: row.first_name || '',
+    lastName: row.last_name || '',
     email: row.email,
     username: row.username,
     role: row.role,
     initials,
     avatarUrl: row.avatar_url || null,
     phone: row.phone || null,
+    stateName: row.state_name || '',
+    municipality: row.municipality || '',
+    emailVerified: Boolean(row.email_verified),
+    profileComplete: row.profile_complete == null ? true : Boolean(row.profile_complete),
+    hasPassword: Boolean(row.has_password),
+    hasGoogle: Boolean(row.has_google),
     providerProfile: row.role === 'proveedor'
       ? {
           businessName: row.business_name || '',
           city: row.city || '',
           description: row.description || '',
           isComplete: Boolean(row.is_complete),
+          categorySlug: row.category_slug || '',
+          address: row.address || '',
+          logoUrl: row.logo_url || '',
+          socials: readSocials(row.socials_json),
         }
       : null,
   }

@@ -1,9 +1,11 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { CatalogError, formatPrice } from './catalog-api'
+import { EventBudgetPanel } from './event-budget'
 import {
   acceptQuote,
   createEvent,
   fetchContracts,
+  fetchEventBudget,
   fetchEvents,
   fetchPlanner,
   fetchQuotes,
@@ -15,6 +17,7 @@ import {
   updateEvent,
   writeActiveEventId,
   type ClientEvent,
+  type EventBudget,
   type EventInput,
   type PlannerEvent,
   type QuoteRecord,
@@ -98,7 +101,7 @@ const quoteStatusLabel = (status: string) => {
   if (status === 'aceptada') return 'Aceptada'
   if (status === 'rechazada') return 'Rechazada'
   if (status === 'modificacion_solicitada') return 'Modificación solicitada'
-  if (status === 'cotizada') return 'Cotizada'
+  if (status === 'cotizada' || status === 'emitida') return 'Cotización emitida'
   return 'Solicitud enviada'
 }
 
@@ -108,6 +111,7 @@ export const EventsHub = ({ onNavigate }: EventsHubProps) => {
   const [planner, setPlanner] = useState<PlannerEvent[]>([])
   const [quotes, setQuotes] = useState<QuoteRecord[]>([])
   const [contracts, setContracts] = useState<ServiceContract[]>([])
+  const [budget, setBudget] = useState<EventBudget | null>(null)
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [filter, setFilter] = useState<ServiceFilter>('all')
   const [isLoading, setIsLoading] = useState(true)
@@ -139,7 +143,13 @@ export const EventsHub = ({ onNavigate }: EventsHubProps) => {
         ?? eventsResult.events[0]?.id
         ?? null
       setSelectedId(nextId)
-      if (nextId) writeActiveEventId(nextId)
+      if (nextId) {
+        writeActiveEventId(nextId)
+        const budgetResult = await fetchEventBudget(nextId)
+        setBudget(budgetResult.budget)
+      } else {
+        setBudget(null)
+      }
     } catch (error: unknown) {
       setMessage(error instanceof CatalogError ? error.message : 'No se pudo cargar el centro de eventos.')
     } finally {
@@ -211,7 +221,7 @@ export const EventsHub = ({ onNavigate }: EventsHubProps) => {
       if (quote.status === 'aceptada') current.status = 'contratado'
       else if (quote.status === 'rechazada') current.status = 'rechazado'
       else if (quote.status === 'cancelada') current.status = 'cancelado'
-      else if (quote.status === 'cotizada') current.status = 'cotizado'
+      else if (quote.status === 'cotizada' || quote.status === 'emitida') current.status = 'cotizado'
       else if (quote.status === 'modificacion_solicitada') current.status = 'cotizado'
       else current.status = current.status === 'considerado' ? 'solicitado' : current.status
       map.set(quote.serviceId, current)
@@ -234,8 +244,8 @@ export const EventsHub = ({ onNavigate }: EventsHubProps) => {
         contract: null,
       }
       current.contract = contract
-      current.contractedCents = contract.amountCents
-      current.status = 'contratado'
+      current.contractedCents = contract.status === 'cancelado' ? null : contract.amountCents
+      current.status = contract.status === 'cancelado' ? 'cancelado' : 'contratado'
       current.imageUrl = current.imageUrl || contract.imageUrl
       current.categoryTitle = current.categoryTitle || contract.categoryTitle
       current.providerName = contract.providerName || current.providerName
@@ -249,18 +259,14 @@ export const EventsHub = ({ onNavigate }: EventsHubProps) => {
     if (filter === 'all') return true
     if (filter === 'considerado') return service.status === 'considerado'
     if (filter === 'solicitado') return service.status === 'solicitado' || service.status === 'cotizado'
-    if (filter === 'cotizado') return service.status === 'cotizado' || (service.quote && ['recibida', 'cotizada', 'modificacion_solicitada'].includes(service.quote.status))
+    if (filter === 'cotizado') return service.status === 'cotizado' || (service.quote && ['recibida', 'cotizada', 'emitida', 'modificacion_solicitada'].includes(service.quote.status))
     if (filter === 'contratado') return service.status === 'contratado'
     return true
   })
 
-  const estimatedBudget = selectedPlanner?.budgetCents ?? 0
-  const contractedBudget = contracts
-    .filter((item) => item.eventId === selectedId && item.amountCents !== null)
-    .reduce((sum, item) => sum + (item.amountCents || 0), 0)
-  const targetBudget = selectedEvent?.budgetTargetCents ?? null
+  const targetBudget = budget?.targetCents ?? selectedEvent?.budgetTargetCents ?? null
   const progressBase = targetBudget && targetBudget > 0 ? targetBudget : null
-  const progressValue = contractedBudget || estimatedBudget
+  const progressValue = (budget?.quotedCents ?? 0) + (budget?.contractedCents ?? 0)
   const progressPct = progressBase ? Math.min(100, Math.round((progressValue / progressBase) * 100)) : 0
   const isOverBudget = progressBase !== null && progressValue > progressBase
 
@@ -276,6 +282,9 @@ export const EventsHub = ({ onNavigate }: EventsHubProps) => {
     setSelectedId(eventId)
     writeActiveEventId(eventId)
     setStatus('')
+    fetchEventBudget(eventId)
+      .then((result) => setBudget(result.budget))
+      .catch((error: unknown) => setStatus(error instanceof CatalogError ? error.message : 'No se pudo cargar el presupuesto.'))
   }
 
   const openCreate = () => {
@@ -328,10 +337,11 @@ export const EventsHub = ({ onNavigate }: EventsHubProps) => {
   }
 
   const handleAccept = async (quote: QuoteRecord) => {
-    if (!window.confirm('Al aceptar se generará la contratación con el importe estimado actual. ¿Continuar?')) return
+    const versionText = quote.currentVersion ? `la versión ${quote.currentVersion}` : 'el importe disponible'
+    if (!window.confirm(`Al aceptar se contratará ${versionText}. Las versiones anteriores no se pueden aceptar. ¿Continuar?`)) return
     setStatus('')
     try {
-      await acceptQuote(quote.id)
+      await acceptQuote(quote.id, quote.currentVersion)
       setStatus('Cotización aceptada. Contratación registrada.')
       setModal(null)
       setActiveQuote(null)
@@ -440,24 +450,11 @@ export const EventsHub = ({ onNavigate }: EventsHubProps) => {
               </section>
 
               <section className="eh-budget" aria-label="Presupuesto del evento">
-                <div className="eh-budget-grid">
-                  <article className="eh-budget-card">
-                    <span>Presupuesto objetivo</span>
-                    <strong>{targetBudget != null ? formatPrice(targetBudget) : 'Sin definir'}</strong>
-                  </article>
-                  <article className="eh-budget-card">
-                    <span>Presupuesto estimado</span>
-                    <strong>{selectedPlanner?.items.some((item) => item.estimatedCents !== null) ? formatPrice(estimatedBudget) : 'Sin montos confirmados'}</strong>
-                  </article>
-                  <article className="eh-budget-card">
-                    <span>Presupuesto contratado</span>
-                    <strong>{contractedBudget > 0 ? formatPrice(contractedBudget) : formatPrice(0)}</strong>
-                  </article>
-                </div>
+                {budget ? <EventBudgetPanel budget={budget} /> : <p>Cargando presupuesto…</p>}
                 {progressBase ? (
                   <div className={isOverBudget ? 'eh-progress is-over' : 'eh-progress'}>
                     <div className="eh-progress-meta">
-                      <span>Avance vs objetivo</span>
+                      <span>Comprometido vs objetivo</span>
                       <strong>{progressPct}%</strong>
                     </div>
                     <div className="eh-progress-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progressPct} aria-label="Avance del presupuesto">
@@ -517,9 +514,11 @@ export const EventsHub = ({ onNavigate }: EventsHubProps) => {
                           <strong className="mp-price">
                             {service.contractedCents != null
                               ? `Contratado: ${formatPrice(service.contractedCents)}`
-                              : service.estimatedCents != null
-                                ? `Estimado: ${formatPrice(service.estimatedCents)}`
-                                : 'Precio a consultar'}
+                              : service.quote?.issuedAmountCents != null
+                                ? `Cotización: ${formatPrice(service.quote.issuedAmountCents)}`
+                                : service.estimatedCents != null
+                                  ? `Estimado: ${formatPrice(service.estimatedCents)}`
+                                  : 'Pendiente de monto'}
                           </strong>
                           <div className="mp-card-actions">
                             <button className="outline-button compact" type="button" onClick={() => onNavigate(`/categorias/${service.slug}/servicios/${service.serviceId}`)}>Ver detalle</button>
@@ -604,11 +603,27 @@ export const EventsHub = ({ onNavigate }: EventsHubProps) => {
                 <h3 id="eh-quote-dialog-title">{activeQuote.serviceTitle}</h3>
                 <p>{activeQuote.providerName} · {activeQuote.eventName || 'Sin evento'}</p>
                 <p>{quoteStatusLabel(activeQuote.status)} · {formatEventDate(activeQuote.requestedOn)}</p>
+                {activeQuote.issuedAmountCents != null ? (
+                  <p><strong>{formatPrice(activeQuote.issuedAmountCents)} {activeQuote.currency || 'MXN'}</strong>{activeQuote.currentVersion ? ` · versión vigente ${activeQuote.currentVersion}` : ''}{activeQuote.validUntil ? ` · hasta ${formatEventDate(activeQuote.validUntil)}` : ''}</p>
+                ) : <p>El proveedor todavía no emite un monto formal.</p>}
+                {activeQuote.offerDetail ? <p>{activeQuote.offerDetail}</p> : null}
+                {activeQuote.conditions ? <p>{activeQuote.conditions}</p> : null}
+                {(activeQuote.versions || []).length > 0 ? (
+                  <ul>
+                    {activeQuote.versions.map((version) => (
+                      <li key={version.id}>
+                        Versión {version.versionNumber} · {version.status === 'vigente' ? 'Vigente' : version.status === 'reemplazada' ? 'Reemplazada, solo lectura' : version.status === 'aceptada' ? 'Aceptada' : version.status} · {formatPrice(version.amountCents)}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
                 <p>{activeQuote.notes || 'Sin observaciones.'}</p>
                 {activeQuote.selection ? <p>{selectionText(activeQuote.selection)}</p> : null}
                 {activeQuote.status !== 'aceptada' && activeQuote.status !== 'rechazada' && activeQuote.status !== 'cancelada' ? (
                   <div className="mp-card-actions">
-                    <button className="search-button" type="button" onClick={() => void handleAccept(activeQuote)}>Aceptar y contratar</button>
+                    {activeQuote.currentVersion ? (
+                      <button className="search-button" type="button" onClick={() => void handleAccept(activeQuote)}>Aceptar versión {activeQuote.currentVersion} y contratar</button>
+                    ) : <p>El proveedor todavía no emite una cotización formal, así que no se puede contratar.</p>}
                     <button className="outline-button compact" type="button" onClick={() => void handleReject(activeQuote)}>Rechazar</button>
                   </div>
                 ) : null}

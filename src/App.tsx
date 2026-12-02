@@ -3,16 +3,16 @@ import { AccountSettings, AdminUsers, BusinessProfile, ClientProfile, UserAvatar
 import { UserMenu } from './user-menu'
 import { fetchSession, logout, setLoginNotice } from './auth-api'
 import { AuthPages } from './auth-pages'
-import { fetchCategories, type CatalogCategory } from './catalog-api'
 import { Logo } from './logo'
 import { CategoryPage } from './category-page'
-import { CategoryShowcase, type ShowcaseCategory } from './category-showcase'
+import { CategoriesCatalog } from './categories-catalog'
 import { hasCategoryArrival } from './category-transition'
 import { QuoteDemo } from './quote-demo'
 import { BudgetGuide } from './budget-demo'
+import { ActiveEventBudget } from './event-budget'
 import { ColorGuide } from './color-demo'
 import { SpaceGuide } from './space-demo'
-import { ProviderQuotes } from './client-planning'
+import { ProviderContracts, ProviderQuotes } from './client-planning'
 import { EventsHub } from './events-hub'
 import { ProviderServices } from './provider-services'
 import { clientLegacyRedirects, findRoute, homeFor, normalizePath, parseBusinessPath, parseCategoryPath, profilePathFor, safeCategoryReturn, visibleNavigationFor, type NavItem, type Role } from './navigation'
@@ -21,14 +21,13 @@ import { MarketplaceFeed } from './marketplace-feed'
 import type { SessionUser } from './session'
 
 const images = {
-  hero: 'https://images.unsplash.com/photo-1536392706976-e486e2ba97af?auto=format&fit=crop&w=1800&q=88',
+  hero: '/hero-salon.jpg',
   flowers: 'https://images.unsplash.com/photo-1562050147-fda1cc9a6378?auto=format&fit=crop&w=1000&q=85',
   table: 'https://images.unsplash.com/photo-1511795409834-ef04bbd61622?auto=format&fit=crop&w=1200&q=85',
   wedding: 'https://images.unsplash.com/photo-1519225421980-715cb0215aed?auto=format&fit=crop&w=1200&q=85',
   dinner: 'https://images.unsplash.com/photo-1643066873594-4df339b2e232?auto=format&fit=crop&w=1200&q=85',
   music: 'https://images.unsplash.com/photo-1566808907623-51b8fc382454?auto=format&fit=crop&w=1200&q=85',
   dj: 'https://images.unsplash.com/photo-1553190842-24c3f93ba116?auto=format&fit=crop&w=1000&q=85',
-  concert: 'https://images.unsplash.com/photo-1516450360452-9312f5e86fc7?auto=format&fit=crop&w=1000&q=85',
   details: 'https://images.unsplash.com/photo-1473973916745-60839aebf06b?auto=format&fit=crop&w=1000&q=85',
 }
 
@@ -88,49 +87,6 @@ const categories = [
   { title: 'Flores y decoración', count: 'Sin servicios' },
   { title: 'Servicio de meseros', count: 'Sin servicios' },
   { title: 'Mobiliario', count: 'Sin servicios' },
-]
-
-const categoryTerms: Record<string, string[]> = {
-  locacion: ['locacion', 'espacio', 'espacios', 'salon', 'salones', 'lugar'],
-  fotografia: ['fotografia', 'foto', 'fotos'],
-  banquetes: ['banquete', 'banquetes', 'catering', 'gastronomia', 'comida'],
-  musica: ['musica', 'dj'],
-  'flores-decoracion': ['flores', 'flor', 'decoracion', 'decoraciones'],
-  meseros: ['mesero', 'meseros'],
-  mobiliario: ['mobiliario', 'mueble', 'muebles', 'sillas'],
-}
-
-const normalizeSearch = (value: string) => value.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim()
-
-const toShowcaseCategories = (categories: CatalogCategory[]): ShowcaseCategory[] => categories.map((category) => ({
-  slug: category.slug,
-  title: category.title,
-  description: category.description,
-  image: category.imageUrl,
-  href: `/categorias/${category.slug}`,
-  serviceCount: category.serviceCount ?? 0,
-}))
-
-const findCatalogCategory = (catalog: ShowcaseCategory[], query: string) => {
-  const normalized = normalizeSearch(query)
-  if (!normalized) return null
-  const byTitle = catalog.find((category) => {
-    const title = normalizeSearch(category.title)
-    return title.includes(normalized) || normalized.includes(title)
-  })
-  if (byTitle) return byTitle
-  const slug = Object.entries(categoryTerms).find(([, terms]) => terms.some((term) => normalized.includes(term)))?.[0]
-  return catalog.find((category) => category.slug === slug) ?? null
-}
-
-const popularCategories = [
-  { title: 'Locación', href: '/categorias/locacion' },
-  { title: 'Fotografía', href: '/categorias/fotografia' },
-  { title: 'Banquetes', href: '/categorias/banquetes' },
-  { title: 'Música y DJ', href: '/categorias/musica' },
-  { title: 'Flores y decoración', href: '/categorias/flores-decoracion' },
-  { title: 'Meseros', href: '/categorias/meseros' },
-  { title: 'Mobiliario', href: '/categorias/mobiliario' },
 ]
 
 const guides = [
@@ -255,13 +211,13 @@ function RecordView({ title, hint, rows }: { title: string; hint: string; rows: 
 function RouteBody({ routeId, role, session, onSession, onNavigate }: { routeId: string; role: Role; session: SessionUser; onSession: (user: SessionUser) => void; onNavigate: (path: string) => void }) {
   if (routeId === 'marketplace') return <MarketplaceFeed session={session} onNavigate={onNavigate} />
   if (routeId === 'eventos') return <EventsHub onNavigate={onNavigate} />
-  if (routeId === 'perfil' || routeId === 'perfil-proveedor' || routeId === 'perfil-admin') return <ClientProfile session={session} onSession={onSession} />
-  if (routeId === 'configuracion' || routeId === 'configuracion-proveedor' || routeId === 'configuracion-admin') return <AccountSettings session={session} />
+  if (routeId === 'perfil' || routeId === 'perfil-admin') return <ClientProfile session={session} onSession={onSession} />
+  if (routeId === 'perfil-proveedor' || routeId === 'negocio') return <BusinessProfile session={session} onSession={onSession} />
+  if (routeId === 'configuracion' || routeId === 'configuracion-proveedor' || routeId === 'configuracion-admin') return <AccountSettings session={session} onSession={onSession} />
   if (routeId === 'solicitudes' || routeId === 'cotizaciones-proveedor') return <ProviderQuotes />
   if (routeId === 'dashboard') return <OverviewView mode={role} />
-  if (routeId === 'negocio') return <BusinessProfile session={session} onSession={onSession} />
   if (routeId === 'servicios') return <ProviderServices />
-  if (routeId === 'contrataciones-proveedor') return <RecordView title="Contrataciones" hint="Eventos confirmados contigo" rows={[['Camila & Javier', 'Boda · 24 ago', '$18,900', 'Vigente'], ['Casa Oliva', 'Cena privada', '$12,400', 'Pendiente']]} />
+  if (routeId === 'contrataciones-proveedor') return <ProviderContracts />
   if (routeId === 'usuarios') return <AdminUsers />
   if (routeId === 'proveedores') return <AdminUsers onlyProviders />
   if (routeId === 'categorias') return <RecordView title="Categorías" hint="Marketplace" rows={categories.map((category): [string, string, string, string] => [category.title, category.count, 'Visible', 'Vigente'])} />
@@ -298,8 +254,8 @@ const usePath = () => {
   const navigate = useCallback((next: string, options?: { replace?: boolean }) => {
     const url = new URL(next, window.location.origin)
     const target = normalizePath(url.pathname)
-    const nextLocation = `${target}${url.search}`
-    const currentLocation = `${normalizePath(window.location.pathname)}${window.location.search}`
+    const nextLocation = `${target}${url.search}${url.hash}`
+    const currentLocation = `${normalizePath(window.location.pathname)}${window.location.search}${window.location.hash}`
     if (nextLocation === currentLocation) {
       setPath(target)
       return
@@ -307,20 +263,30 @@ const usePath = () => {
     if (options?.replace) window.history.replaceState({}, '', nextLocation)
     else window.history.pushState({}, '', nextLocation)
     setPath(target)
+    if (url.hash) {
+      window.requestAnimationFrame(() => {
+        document.getElementById(url.hash.slice(1))?.scrollIntoView({ block: 'start' })
+      })
+    }
   }, [])
   return { path, navigate }
 }
 
-const isAuthScreen = (path: string) => path === '/ingresar' || path === '/registro' || path === '/recuperar' || path.startsWith('/restablecer/')
+const isAuthScreen = (path: string) => path === '/ingresar' || path === '/registro' || path === '/registro/cuenta' || path === '/recuperar' || path.startsWith('/restablecer/') || path.startsWith('/verificar-correo/')
 
 const resolveDestination = (path: string, session: SessionUser | null) => {
+  if (path.startsWith('/verificar-correo/')) return null
   if (parseCategoryPath(path) || parseBusinessPath(path)) return null
-  if (path === '/ingresar' || path === '/registro' || path === '/recuperar') return session ? homeFor(session.role) : null
+  if (path === '/ingresar' || path === '/registro' || path === '/registro/cuenta' || path === '/recuperar') return session ? homeFor(session.role) : null
   if (path.startsWith('/restablecer/')) return null
   const legacy = clientLegacyRedirects[normalizePath(path)]
   if (legacy && session?.role === 'cliente') return legacy
   const route = findRoute(path)
-  if (!route) return path === '/' ? null : session ? homeFor(session.role) : '/'
+  if (!route) {
+    if (path === '/explorar') return '/categorias'
+    if (path === '/' || path === '/ejemplos' || path === '/categorias') return null
+    return session ? homeFor(session.role) : '/'
+  }
   if (!session) return '/ingresar'
   if (session.role !== route.role) return homeFor(session.role)
   return null
@@ -354,12 +320,19 @@ export default function App() {
     const root = document.documentElement
     const previous = root.style.scrollBehavior
     if (hasCategoryArrival()) root.style.scrollBehavior = 'auto'
-    window.scrollTo(0, 0)
+    const anchor = window.location.hash.slice(1)
+    const anchorElement = anchor ? document.getElementById(anchor) : null
+    if (anchorElement) anchorElement.scrollIntoView({ block: 'start' })
+    else window.scrollTo(0, 0)
     root.style.scrollBehavior = previous
   }, [path])
 
-  const handleAuthenticated = (user: SessionUser) => {
+  const handleAuthenticated = (user: SessionUser, options?: { toProfile?: boolean }) => {
     setSession(user)
+    if (options?.toProfile) {
+      navigate(profilePathFor(user.role), { replace: true })
+      return
+    }
     if (user.role === 'proveedor' && !user.providerProfile?.isComplete) {
       navigate('/proveedor/negocio', { replace: true })
       return
@@ -367,6 +340,10 @@ export default function App() {
     const next = safeCategoryReturn(new URLSearchParams(window.location.search).get('next'))
     if (user.role === 'cliente' && next) {
       navigate(next, { replace: true })
+      return
+    }
+    if (user.role === 'cliente') {
+      navigate('/', { replace: true })
       return
     }
     navigate(homeFor(user.role), { replace: true })
@@ -393,52 +370,24 @@ export default function App() {
   if (categoryRoute) return <CategoryPage slug={categoryRoute.slug} serviceId={categoryRoute.serviceId} session={session} onNavigate={navigate} />
   const businessId = parseBusinessPath(path)
   if (businessId) return <ProviderPublic providerId={businessId} onNavigate={navigate} />
-  return <Landing session={session} onNavigate={navigate} onLogout={handleLogout} />
+  const screen = path === '/ejemplos' ? 'ejemplos' : path === '/categorias' ? 'categorias' : 'entrada'
+  return <Landing screen={screen} session={session} onNavigate={navigate} onLogout={handleLogout} />
 }
 
-function Landing({ session, onNavigate, onLogout }: { session: SessionUser | null; onNavigate: (path: string) => void; onLogout: () => void }) {
+function Landing({ screen, session, onNavigate, onLogout }: { screen: 'entrada' | 'ejemplos' | 'categorias'; session: SessionUser | null; onNavigate: (path: string, options?: { replace?: boolean }) => void; onLogout: () => void }) {
   const [mobileMenu, setMobileMenu] = useState(false)
-  const [catalog, setCatalog] = useState<ShowcaseCategory[]>([])
-  const [isCatalogLoading, setIsCatalogLoading] = useState(true)
-  const [revealToken, setRevealToken] = useState(0)
-  const [guideId, setGuideId] = useState(() => window.location.hash === '#planificador' ? 'cotizacion' : '')
+  const [guideId, setGuideId] = useState('')
   const [openTipId, setOpenTipId] = useState<string | null>(null)
   const navRef = useRef<HTMLElement>(null)
-  const popularLinks = catalog.length > 0 ? catalog.map((category) => ({ title: category.title, href: category.href })) : popularCategories
-
-  useEffect(() => {
-    const syncGuideFromHash = () => {
-      if (window.location.hash === '#planificador') setGuideId('cotizacion')
-    }
-    window.addEventListener('hashchange', syncGuideFromHash)
-    return () => window.removeEventListener('hashchange', syncGuideFromHash)
-  }, [])
-
-  useEffect(() => {
-    let active = true
-    fetchCategories()
-      .then((result) => {
-        if (!active) return
-        setCatalog(toShowcaseCategories(result.categories))
-      })
-      .catch(() => {
-        if (active) setCatalog([])
-      })
-      .finally(() => {
-        if (active) setIsCatalogLoading(false)
-      })
-    return () => {
-      active = false
-    }
-  }, [])
 
   const handleSelectGuide = (id: string) => setGuideId((current) => current === id ? '' : id)
   const handleToggleTip = (id: string) => setOpenTipId((current) => current === id ? null : id)
   const handleCloseMenu = () => setMobileMenu(false)
   const handleToggleMenu = () => setMobileMenu((isOpen) => !isOpen)
-  const handleShowCategories = () => {
-    setRevealToken((value) => value + 1)
-    document.getElementById('explorar')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  const handleOpenCategories = (event: MouseEvent<HTMLElement>) => {
+    const target = event.target as HTMLElement
+    if (target.closest('a, button, input, nav')) return
+    onNavigate('/categorias')
   }
   useEffect(() => {
     if (!mobileMenu) return
@@ -458,13 +407,12 @@ function Landing({ session, onNavigate, onLogout }: { session: SessionUser | nul
 
   return (
     <main>
-      <section className="hero" id="inicio">
+      {screen !== 'entrada' ? null : <section className="hero" id="inicio" onClick={handleOpenCategories}>
         <nav className="navbar" ref={navRef} aria-label="Principal">
-          <a href="#inicio" aria-label="Ir al inicio de Eventia"><Logo light /></a>
+          <a href="/" aria-label="Ir al inicio de Eventia" onClick={(event) => handleAppLink(event, '/', onNavigate)}><Logo light /></a>
           <div id="nav-principal" className={`nav-links ${mobileMenu ? 'open' : ''}`}>
-            <a href="#explorar" onClick={handleCloseMenu}>Explorar</a>
-            <a href="#inspiracion" onClick={handleCloseMenu}>Inspiración</a>
-            <a href="#planificador" onClick={handleCloseMenu}>Planifica tu evento</a>
+            <a href="/categorias" aria-current={screen === 'categorias' ? 'page' : undefined} onClick={(event) => { handleCloseMenu(); handleAppLink(event, '/categorias', onNavigate) }}>Categorías</a>
+            <a href="/ejemplos" onClick={(event) => { handleCloseMenu(); handleAppLink(event, '/ejemplos', onNavigate) }}>Ejemplos y guías</a>
             <a className="nav-drawer-link" href="/registro" onClick={(event) => { handleCloseMenu(); handleAppLink(event, '/registro', onNavigate) }}>Crear cuenta</a>
             {session ? <a className="nav-drawer-link" href={homeFor(session.role)} onClick={(event) => { handleCloseMenu(); handleAppLink(event, homeFor(session.role), onNavigate) }}>Mi espacio</a> : null}
             {session ? <button className="nav-login nav-drawer-login" type="button" onClick={() => { handleCloseMenu(); onLogout() }}>Salir</button> : <button className="nav-login nav-drawer-login" type="button" onClick={() => { handleCloseMenu(); onNavigate('/ingresar') }}>Ingresar</button>}
@@ -485,32 +433,66 @@ function Landing({ session, onNavigate, onLogout }: { session: SessionUser | nul
           <div className="hero-pill"><Icon name="sparkle" size={15} /> Tu celebración, extraordinaria</div>
           <h1>Tu evento perfecto<br />comienza <em>aquí</em></h1>
           <p>Descubre espacios, talentos y experiencias únicas para crear un día que se sienta completamente tuyo.</p>
-          <div className="popular" role="group" aria-label="Populares"><span>Popular:</span>{popularLinks.map((item) => <a key={item.href} href={item.href} onClick={(event) => handleAppLink(event, item.href, onNavigate)}>{item.title}</a>)}</div>
+          <a className="catalog-home-link" href="/categorias" onClick={(event) => handleAppLink(event, '/categorias', onNavigate)}>Ver todas las categorías</a>
         </div>
-        <div className="hero-proof"><div className="proof-avatars"><span>MC</span><span>AR</span><span>LP</span></div><div><strong>4.9 <Icon name="star" size={12} /></strong><small>+2,400 eventos creados</small></div></div>
-        <a className="scroll-cue" href="#explorar"><span>Descubre</span><i /></a>
-      </section>
+        <a className="scroll-cue" href="/categorias" onClick={(event) => handleAppLink(event, '/categorias', onNavigate)}><span>Descubre</span><i /></a>
+      </section>}
 
-      <section className="section categories-section" id="explorar">
-        <div className="section-heading">
-          <div><span className="eyebrow coral">EXPLORA SIN LÍMITES</span><h2>Todo lo que imaginas,<br /><em>en un solo lugar.</em></h2></div>
-          <p>Una selección curada de profesionales que convierten ideas en experiencias memorables.</p>
-        </div>
-        <CategoryShowcase categories={catalog} isLoading={isCatalogLoading} onNavigate={onNavigate} revealToken={revealToken} />
-        <div className="center-action"><button className="text-button" type="button" onClick={handleShowCategories}>Ver todas las categorías <Icon name="arrow" /></button></div>
-      </section>
+      {screen !== 'categorias' ? null : <><div className="page-nav"><nav className="navbar is-inline" ref={navRef} aria-label="Principal">
+          <a href="/" aria-label="Ir al inicio de Eventia" onClick={(event) => handleAppLink(event, '/', onNavigate)}><Logo /></a>
+          <div id="nav-principal" className={`nav-links ${mobileMenu ? 'open' : ''}`}>
+            <a href="/categorias" aria-current={screen === 'categorias' ? 'page' : undefined} onClick={(event) => { handleCloseMenu(); handleAppLink(event, '/categorias', onNavigate) }}>Categorías</a>
+            <a href="/ejemplos" onClick={(event) => { handleCloseMenu(); handleAppLink(event, '/ejemplos', onNavigate) }}>Ejemplos y guías</a>
+            <a className="nav-drawer-link" href="/registro" onClick={(event) => { handleCloseMenu(); handleAppLink(event, '/registro', onNavigate) }}>Crear cuenta</a>
+            {session ? <a className="nav-drawer-link" href={homeFor(session.role)} onClick={(event) => { handleCloseMenu(); handleAppLink(event, homeFor(session.role), onNavigate) }}>Mi espacio</a> : null}
+            {session ? <button className="nav-login nav-drawer-login" type="button" onClick={() => { handleCloseMenu(); onLogout() }}>Salir</button> : <button className="nav-login nav-drawer-login" type="button" onClick={() => { handleCloseMenu(); onNavigate('/ingresar') }}>Ingresar</button>}
+          </div>
+          <div className="nav-actions">
+            {session ? null : <a href="/registro" onClick={(event) => handleAppLink(event, '/registro', onNavigate)}>Crear cuenta</a>}
+            {session ? <a href={homeFor(session.role)} onClick={(event) => handleAppLink(event, homeFor(session.role), onNavigate)}>Mi espacio</a> : null}
+            {session ? <button className="nav-login" type="button" onClick={onLogout}>Salir</button> : <button className="nav-login" type="button" onClick={() => onNavigate('/ingresar')}>Ingresar</button>}
+            <button className="mobile-toggle" type="button" aria-expanded={mobileMenu} aria-controls="nav-principal" aria-label={mobileMenu ? 'Cerrar menú' : 'Abrir menú'} onClick={handleToggleMenu}>
+              <Icon name={mobileMenu ? 'close' : 'menu'} />
+            </button>
+          </div>
+        </nav></div>
+      <CategoriesCatalog onNavigate={onNavigate} />
 
-      <section className="editorial" id="inspiracion">
+      <footer id="contacto">
+        <div className="footer-main"><div className="footer-brand"><a href="/" aria-label="Ir al inicio de Eventia" onClick={(event) => handleAppLink(event, '/', onNavigate)}><Logo light /></a><p>Eventos extraordinarios,<br />hechos simples.</p><div className="socials"><button type="button" aria-label="LinkedIn">in</button><button type="button" aria-label="Instagram">ig</button><button type="button" aria-label="Pinterest">p</button></div></div><div className="footer-links"><div><strong>Descubre</strong><a href="/categorias" onClick={(event) => handleAppLink(event, '/categorias', onNavigate)}>Categorías</a><a href="/categorias/locacion" onClick={(event) => handleAppLink(event, '/categorias/locacion', onNavigate)}>Locación</a><a href="/ejemplos" onClick={(event) => handleAppLink(event, '/ejemplos', onNavigate)}>Ejemplos y guías</a></div><div><strong>Eventia</strong><a href="/" onClick={(event) => handleAppLink(event, '/', onNavigate)}>Inicio</a><a href="#contacto">Contacto</a></div><div><strong>Recibe inspiración</strong><p>Ideas y tendencias, directo a tu correo.</p><div className="subscribe"><input aria-label="Correo electrónico" placeholder="tu@email.com" /><button type="button" aria-label="Suscribirme"><Icon name="arrow" /></button></div></div></div></div>
+        <div className="footer-bottom"><span>© 2025 Eventia. Todos los derechos reservados.</span><div><span>Privacidad</span><span>Términos</span><span>Cookies</span></div></div>
+      </footer></>}
+
+      {screen !== 'ejemplos' ? null : <div className="editorial-page"><div className="page-nav"><nav className="navbar is-inline" ref={navRef} aria-label="Principal">
+          <a href="/" aria-label="Ir al inicio de Eventia" onClick={(event) => handleAppLink(event, '/', onNavigate)}><Logo /></a>
+          <div id="nav-principal" className={`nav-links ${mobileMenu ? 'open' : ''}`}>
+            <a href="/categorias" aria-current={screen === 'categorias' ? 'page' : undefined} onClick={(event) => { handleCloseMenu(); handleAppLink(event, '/categorias', onNavigate) }}>Categorías</a>
+            <a href="/ejemplos" onClick={(event) => { handleCloseMenu(); handleAppLink(event, '/ejemplos', onNavigate) }}>Ejemplos y guías</a>
+            <a className="nav-drawer-link" href="/registro" onClick={(event) => { handleCloseMenu(); handleAppLink(event, '/registro', onNavigate) }}>Crear cuenta</a>
+            {session ? <a className="nav-drawer-link" href={homeFor(session.role)} onClick={(event) => { handleCloseMenu(); handleAppLink(event, homeFor(session.role), onNavigate) }}>Mi espacio</a> : null}
+            {session ? <button className="nav-login nav-drawer-login" type="button" onClick={() => { handleCloseMenu(); onLogout() }}>Salir</button> : <button className="nav-login nav-drawer-login" type="button" onClick={() => { handleCloseMenu(); onNavigate('/ingresar') }}>Ingresar</button>}
+          </div>
+          <div className="nav-actions">
+            {session ? null : <a href="/registro" onClick={(event) => handleAppLink(event, '/registro', onNavigate)}>Crear cuenta</a>}
+            {session ? <a href={homeFor(session.role)} onClick={(event) => handleAppLink(event, homeFor(session.role), onNavigate)}>Mi espacio</a> : null}
+            {session ? <button className="nav-login" type="button" onClick={onLogout}>Salir</button> : <button className="nav-login" type="button" onClick={() => onNavigate('/ingresar')}>Ingresar</button>}
+            <button className="mobile-toggle" type="button" aria-expanded={mobileMenu} aria-controls="nav-principal" aria-label={mobileMenu ? 'Cerrar menú' : 'Abrir menú'} onClick={handleToggleMenu}>
+              <Icon name={mobileMenu ? 'close' : 'menu'} />
+            </button>
+          </div>
+        </nav></div>
+      <section className="editorial" id="ejemplos">
+        <div className="editorial-frame">
         <div className="editorial-copy">
-          <span className="eyebrow coral">JOURNAL · GUÍAS & CONSEJOS</span>
+          <span className="eyebrow coral">EJEMPLOS Y GUÍAS</span>
           <h2>Planea cada detalle.<br /><em>Disfruta cada instante.</em></h2>
           <p>Abre una guía para ver la demostración debajo, o un consejo para leerlo.</p>
           <div className="journal-lists">
             <div>
-              <h3 id="planificador">Guías</h3>
+              <h3>Guías</h3>
               <div className="article-links" role="group" aria-label="Guías">{guides.map((guide) => {
                 const isOpen = guideId === guide.id
-                return <div className="tip guide-item" key={guide.id}><button type="button" aria-expanded={isOpen} aria-controls={`guia-${guide.id}`} onClick={() => handleSelectGuide(guide.id)}><span>{guide.number}</span><div><small>{guide.kicker}</small><strong>{guide.title}</strong></div><Icon name="chevron" /></button>{isOpen ? <div className={`guide-media${guide.kind === 'demo' ? '' : ' is-lesson'}`} id={`guia-${guide.id}`}>{guide.kind === 'lesson' ? <SpaceGuide onNavigate={onNavigate} /> : guide.kind === 'palette' ? <ColorGuide onNavigate={onNavigate} /> : guide.kind === 'budget' ? <BudgetGuide /> : <QuoteDemo />}{guide.kind === 'demo' ? <p>{guide.note}</p> : null}</div> : null}</div>
+                return <div className="tip guide-item" key={guide.id}><button type="button" aria-expanded={isOpen} aria-controls={`guia-${guide.id}`} onClick={() => handleSelectGuide(guide.id)}><span>{guide.number}</span><div><small>{guide.kicker}</small><strong>{guide.title}</strong></div><Icon name="chevron" /></button>{isOpen ? <div className={`guide-media${guide.kind === 'demo' ? '' : ' is-lesson'}`} id={`guia-${guide.id}`}>{guide.kind === 'lesson' ? <SpaceGuide onNavigate={onNavigate} /> : guide.kind === 'palette' ? <ColorGuide onNavigate={onNavigate} /> : guide.kind === 'budget' ? <>{session?.role === 'cliente' ? <ActiveEventBudget onNavigate={onNavigate} /> : null}<BudgetGuide onExplore={() => onNavigate('/categorias')} /></> : <QuoteDemo />}{guide.kind === 'demo' ? <p>{guide.note}</p> : null}</div> : null}</div>
               })}</div>
             </div>
             <div>
@@ -522,30 +504,8 @@ function Landing({ session, onNavigate, onLogout }: { session: SessionUser | nul
             </div>
           </div>
         </div>
-      </section>
-
-      <section className="how-section section" id="como-funciona">
-        <div className="how-heading"><span className="eyebrow coral">ASÍ DE SIMPLE</span><h2>De la idea al<br /><em>gran día.</em></h2></div>
-        <div className="steps">
-          {[
-            ['01', 'Inspírate y descubre', 'Explora una selección de espacios, servicios y profesionales verificados.', 'search'],
-            ['02', 'Compara y conecta', 'Solicita propuestas visuales y encuentra el equipo ideal para tu evento.', 'message'],
-            ['03', 'Planifica y disfruta', 'Organiza cada detalle en un solo lugar y vive el proceso sin estrés.', 'calendar'],
-          ].map(([number, title, copy, icon], index) => <div className="step" key={number}><div className={`step-icon step-${index}`}><Icon name={icon as IconName} size={25} /></div><span>{number}</span><h3>{title}</h3><p>{copy}</p>{index < 2 && <i className="step-line" />}</div>)}
         </div>
-      </section>
-
-      <section className="provider-banner" id="proveedores">
-        <div className="provider-bg" style={{ backgroundImage: `url(${images.concert})` }} />
-        <div className="provider-overlay" />
-        <div className="provider-copy"><span className="eyebrow light">CRECE CON EVENTIA</span><h2>Tu talento merece<br /><em>ser descubierto.</em></h2><p>Únete a una comunidad de profesionales creativos y conecta con clientes que valoran lo extraordinario.</p><button className="light-button" type="button" onClick={() => onNavigate('/registro?tipo=proveedor')}>Publica tus servicios <Icon name="arrow" /></button></div>
-        <div className="provider-stats"><div><strong>12k+</strong><span>clientes activos</span></div><div><strong>1.2k</strong><span>proveedores</span></div><div><strong>38</strong><span>ciudades</span></div></div>
-      </section>
-
-      <footer id="contacto">
-        <div className="footer-main"><div className="footer-brand"><a href="#inicio" aria-label="Ir al inicio de Eventia"><Logo light /></a><p>Eventos extraordinarios,<br />hechos simples.</p><div className="socials"><button type="button" aria-label="LinkedIn">in</button><button type="button" aria-label="Instagram">ig</button><button type="button" aria-label="Pinterest">p</button></div></div><div className="footer-links"><div><strong>Descubre</strong><a href="/categorias/locacion" onClick={(event) => handleAppLink(event, '/categorias/locacion', onNavigate)}>Locación</a><a href="#proveedores">Proveedores</a><a href="#inspiracion">Inspiración</a><a href="#planificador">Planificador</a></div><div><strong>Eventia</strong><a href="#inicio">Sobre nosotros</a><a href="#como-funciona">Cómo funciona</a><a href="#proveedores">Para proveedores</a><a href="#contacto">Contacto</a></div><div><strong>Recibe inspiración</strong><p>Ideas y tendencias, directo a tu correo.</p><div className="subscribe"><input aria-label="Correo electrónico" placeholder="tu@email.com" /><button type="button" aria-label="Suscribirme"><Icon name="arrow" /></button></div></div></div></div>
-        <div className="footer-bottom"><span>© 2025 Eventia. Todos los derechos reservados.</span><div><span>Privacidad</span><span>Términos</span><span>Cookies</span></div></div>
-      </footer>
+      </section></div>}
     </main>
   )
 }

@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { UserAvatar } from './account-panels'
+import { fetchNotifications } from './notifications-api'
 import { profilePathFor, settingsPathFor, type Role } from './navigation'
 import type { SessionUser } from './session'
 
@@ -57,11 +58,26 @@ const MenuGlyph = ({ name }: { name: MenuIcon }) => {
 
 export const UserMenu = ({ session, onNavigate, onLogout }: UserMenuProps) => {
   const [isOpen, setIsOpen] = useState(false)
+  const [unreadCount, setUnreadCount] = useState(0)
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const menuId = useId()
   const actions = menuActionsFor(session.role)
+
+  useEffect(() => {
+    let active = true
+    fetchNotifications()
+      .then((result) => {
+        if (active) setUnreadCount(result.unreadCount)
+      })
+      .catch(() => {
+        if (active) setUnreadCount(0)
+      })
+    return () => {
+      active = false
+    }
+  }, [session.id])
 
   const handleClose = (restoreFocus = false) => {
     setIsOpen(false)
@@ -146,10 +162,11 @@ export const UserMenu = ({ session, onNavigate, onLogout }: UserMenuProps) => {
         aria-haspopup="menu"
         aria-expanded={isOpen}
         aria-controls={menuId}
-        aria-label={`Menú de cuenta de ${session.name}`}
+        aria-label={unreadCount > 0 ? `Menú de cuenta de ${session.name}, ${unreadCount} avisos sin leer` : `Menú de cuenta de ${session.name}`}
         onClick={handleToggle}
       >
         <UserAvatar user={session} size={40} />
+        {unreadCount > 0 ? <span className="user-menu-dot">{unreadCount > 9 ? '9+' : unreadCount}</span> : null}
         <span className="user-menu-trigger-name">{session.name}</span>
       </button>
       {isOpen ? (
@@ -191,7 +208,7 @@ export const UserMenu = ({ session, onNavigate, onLogout }: UserMenuProps) => {
                       <MenuGlyph name={action.icon} />
                     </span>
                   )}
-                  <span>{action.label}</span>
+                  <span>{action.id === 'config' && unreadCount > 0 ? `${action.label} (${unreadCount})` : action.label}</span>
                 </button>
               </div>
             ))}

@@ -123,7 +123,7 @@ export const DecorationAdmin = ({ serviceId, title, description, priceCents, isP
         <label htmlFor="palette-name">Nueva paleta</label>
         <input id="palette-name" name="name" required />
         <label htmlFor="palette-colors">Colores hexadecimales separados por coma</label>
-        <input id="palette-colors" name="colors" placeholder="#14213d,#7665e8" />
+        <input id="palette-colors" name="colors" placeholder="#2C170D,#4A1010" />
         <label htmlFor="palette-description">Descripción</label>
         <textarea id="palette-description" name="description" />
         <button className="outline-button compact" type="submit">Agregar paleta</button>

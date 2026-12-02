@@ -1,4 +1,5 @@
 import { pool } from './db.js'
+import { notifyQuoteRequested } from './notifications.js'
 import { findOwnedEvent } from './planning.js'
 
 const priceUnits = ['fijo', 'desde', 'cotizacion']
@@ -251,10 +252,11 @@ export const saveDecoration = async ({ clientId, serviceId, kind, body }) => {
       }
     }
     if (kind === 'quote') {
-      await connection.query(
+      const [created] = await connection.query(
         `INSERT INTO quote_requests (client_id, service_id, event_id, notes, status, selection_json) VALUES (?, ?, ?, ?, 'recibida', ?)`,
         [clientId, serviceId, event.id, built.notes, JSON.stringify(built.snapshot)],
       )
+      await notifyQuoteRequested(connection, { clientId, serviceId, eventName: event.name, quoteId: created.insertId })
     } else {
       await connection.query(
         'INSERT INTO planner_items (client_id, service_id, event_id, estimated_cents, selection_json) VALUES (?, ?, ?, ?, ?)',
