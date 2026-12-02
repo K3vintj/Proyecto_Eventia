@@ -1,4 +1,5 @@
 import { pool } from './db.js'
+import { createNotification } from './notifications.js'
 
 const cleanText = (value, max) => {
   const text = String(value ?? '').replace(/[\u0000-\u001f]/g, '').trim()
@@ -113,6 +114,114 @@ const eventBudget = async (connection, clientId, eventId) => {
   return Number(rows[0]?.total || 0)
 }
 
+const issuedQuoteStatuses = new Set(['emitida', 'modificacion_solicitada', 'cotizada'])
+
+const classifyBudgetLine = (item) => {
+  if (item.contractStatus === 'vigente' && item.contractedCents !== null) {
+    return { kind: 'contratado', amountCents: item.contractedCents }
+  }
+  if (item.contractStatus === 'cancelado') {
+    return { kind: 'cancelado', amountCents: item.contractedCents }
+  }
+  if (item.quotedCents !== null && issuedQuoteStatuses.has(item.quoteStatus)) {
+    return { kind: 'cotizado', amountCents: item.quotedCents }
+  }
+  if (item.estimatedCents !== null) return { kind: 'estimado', amountCents: item.estimatedCents }
+  return { kind: 'pendiente', amountCents: null }
+}
+
+export const buildEventBudget = async (clientId, eventId) => {
+  const event = await findOwnedEvent(clientId, eventId)
+  if (!event) return null
+  const [plannerRows] = await pool.query(
+    `SELECT pi.service_id, pi.estimated_cents, s.title, c.slug, c.title AS category_title
+     FROM planner_items pi
+     JOIN services s ON s.id = pi.service_id
+     JOIN categories c ON c.id = s.category_id
+     WHERE pi.client_id = ? AND pi.event_id = ?`,
+    [clientId, eventId],
+  )
+  const [quoteRows] = await pool.query(
+    `SELECT q.service_id, q.status, q.issued_amount_cents, s.title, c.slug, c.title AS category_title
+     FROM quote_requests q
+     JOIN services s ON s.id = q.service_id
+     JOIN categories c ON c.id = s.category_id
+     WHERE q.client_id = ? AND q.event_id = ?`,
+    [clientId, eventId],
+  )
+  const [contractRows] = await pool.query(
+    `SELECT sc.service_id, sc.status, sc.amount_cents, s.title, c.slug, c.title AS category_title
+     FROM service_contracts sc
+     JOIN services s ON s.id = sc.service_id
+     JOIN categories c ON c.id = s.category_id
+     WHERE sc.client_id = ? AND sc.event_id = ?`,
+    [clientId, eventId],
+  )
+  const services = new Map()
+  const ensure = (row) => {
+    const current = services.get(row.service_id) || {
+      serviceId: Number(row.service_id),
+      title: row.title,
+      slug: row.slug,
+      categoryTitle: row.category_title,
+      estimatedCents: null,
+      quotedCents: null,
+      contractedCents: null,
+      quoteStatus: '',
+      contractStatus: '',
+    }
+    services.set(row.service_id, current)
+    return current
+  }
+  for (const row of plannerRows) {
+    const current = ensure(row)
+    current.estimatedCents = row.estimated_cents === null ? null : Number(row.estimated_cents)
+  }
+  for (const row of quoteRows) {
+    const current = ensure(row)
+    current.quoteStatus = row.status || ''
+    current.quotedCents = row.issued_amount_cents === null ? null : Number(row.issued_amount_cents)
+  }
+  for (const row of contractRows) {
+    const current = ensure(row)
+    current.contractStatus = row.status || ''
+    current.contractedCents = row.amount_cents === null ? null : Number(row.amount_cents)
+  }
+  const lines = [...services.values()].map((item) => ({ ...item, ...classifyBudgetLine(item) }))
+  const categories = new Map()
+  for (const line of lines) {
+    const category = categories.get(line.slug) || {
+      slug: line.slug,
+      title: line.categoryTitle,
+      estimatedCents: 0,
+      quotedCents: 0,
+      contractedCents: 0,
+      services: [],
+    }
+    if (line.kind === 'estimado' && line.amountCents !== null) category.estimatedCents += line.amountCents
+    if (line.kind === 'cotizado' && line.amountCents !== null) category.quotedCents += line.amountCents
+    if (line.kind === 'contratado' && line.amountCents !== null) category.contractedCents += line.amountCents
+    category.services.push({
+      serviceId: line.serviceId,
+      title: line.title,
+      kind: line.kind,
+      amountCents: line.amountCents,
+    })
+    categories.set(line.slug, category)
+  }
+  const sum = (kind) => lines.reduce((total, line) => line.kind === kind && line.amountCents !== null ? total + line.amountCents : total, 0)
+  return {
+    eventId: event.id,
+    eventName: event.name,
+    targetCents: event.budget_target_cents === null || event.budget_target_cents === undefined ? null : Number(event.budget_target_cents),
+    estimatedCents: plannerRows.reduce((total, row) => row.estimated_cents === null ? total : total + Number(row.estimated_cents), 0),
+    quotedCents: sum('cotizado'),
+    contractedCents: sum('contratado'),
+    pendingCount: lines.filter((line) => line.kind === 'pendiente').length,
+    categories: [...categories.values()],
+  }
+}
+
 const withTransaction = async (work) => {
   const connection = await pool.getConnection()
   try {
@@ -176,10 +285,25 @@ export const requestServiceQuote = async ({ clientId, serviceId, eventId, notes 
       [clientId, serviceId, event.id],
     )
     if (existing[0]) return { created: false, event, message: 'Ya enviaste una cotización de este lugar para ese evento.' }
-    await connection.query(
+    const [created] = await connection.query(
       `INSERT INTO quote_requests (client_id, service_id, event_id, notes, status) VALUES (?, ?, ?, ?, 'recibida')`,
       [clientId, serviceId, event.id, observation],
     )
+    const [services] = await connection.query(
+      'SELECT provider_id, title FROM services WHERE id = ? LIMIT 1',
+      [serviceId],
+    )
+    const service = services[0]
+    if (service && Number(service.provider_id) !== Number(clientId)) {
+      await createNotification(connection, {
+        userId: service.provider_id,
+        type: 'quote_requested',
+        title: 'Nueva solicitud de cotización',
+        body: `${event.name}: ${service.title}`,
+        href: '/proveedor/cotizaciones',
+        quoteId: created.insertId,
+      })
+    }
     return { created: true, event }
   })
 }
@@ -204,6 +328,20 @@ export const registerPlanning = (app, { requireUser, requireRole }) => {
       [request.account.id],
     )
     response.json({ events: rows.map(toEvent) })
+  })
+
+  app.get('/api/events/:eventId/budget', requireUser, requireRole('cliente'), async (request, response) => {
+    const eventId = Number(request.params.eventId)
+    if (!Number.isInteger(eventId) || eventId < 1) {
+      response.status(400).json({ message: 'El evento no es válido.' })
+      return
+    }
+    const budget = await buildEventBudget(request.account.id, eventId)
+    if (!budget) {
+      response.status(404).json({ message: 'El evento no existe o no te pertenece.' })
+      return
+    }
+    response.json({ budget })
   })
 
   app.post('/api/events', requireUser, requireRole('cliente'), async (request, response) => {
@@ -382,6 +520,8 @@ export const registerPlanning = (app, { requireUser, requireRole }) => {
     const where = filters.length ? `WHERE ${filters.join(' AND ')}` : ''
     const [rows] = await pool.query(
       `SELECT q.id, q.notes, q.status, q.selection_json, q.event_id, DATE_FORMAT(q.created_at, '%Y-%m-%d') AS requested_on,
+        q.issued_amount_cents, q.currency, q.conditions_text, q.offer_detail,
+        DATE_FORMAT(q.valid_until, '%Y-%m-%d') AS valid_until, DATE_FORMAT(q.issued_at, '%Y-%m-%d') AS issued_on,
         e.name AS event_name, DATE_FORMAT(e.event_date, '%Y-%m-%d') AS event_date, e.guest_count,
         s.id AS service_id, s.title AS service_title, c.slug,
         client.full_name AS client_name, p.business_name, owner.full_name AS provider_name
@@ -396,23 +536,184 @@ export const registerPlanning = (app, { requireUser, requireRole }) => {
        ORDER BY q.id DESC`,
       params,
     )
+    const quoteIds = rows.map((row) => row.id)
+    const versionsByQuote = new Map()
+    if (quoteIds.length) {
+      const [versionRows] = await pool.query(
+        `SELECT v.id, v.quote_id, v.version_number, v.amount_cents, v.currency, v.conditions_text, v.offer_detail, v.status,
+          DATE_FORMAT(v.valid_until, '%Y-%m-%d') AS valid_until,
+          DATE_FORMAT(v.created_at, '%Y-%m-%d') AS created_on,
+          author.full_name AS author_name
+         FROM quote_versions v
+         JOIN users author ON author.id = v.author_id
+         WHERE v.quote_id IN (?)
+         ORDER BY v.quote_id, v.version_number DESC`,
+        [quoteIds],
+      )
+      for (const version of versionRows) {
+        const list = versionsByQuote.get(version.quote_id) || []
+        list.push({
+          id: version.id,
+          versionNumber: Number(version.version_number),
+          amountCents: Number(version.amount_cents),
+          currency: version.currency || 'MXN',
+          conditions: version.conditions_text || '',
+          offerDetail: version.offer_detail || '',
+          validUntil: dateLabel(version.valid_until),
+          createdOn: dateLabel(version.created_on),
+          status: version.status || 'vigente',
+          authorName: version.author_name || '',
+        })
+        versionsByQuote.set(version.quote_id, list)
+      }
+    }
     response.json({
-      quotes: rows.map((row) => ({
-        id: row.id,
-        notes: row.notes || '',
-        status: row.status || 'recibida',
-        requestedOn: dateLabel(row.requested_on),
-        eventId: row.event_id === null || row.event_id === undefined ? null : Number(row.event_id),
-        eventName: row.event_name || '',
-        eventDate: dateLabel(row.event_date),
-        guestCount: row.guest_count === null ? null : Number(row.guest_count),
-        serviceId: row.service_id,
-        serviceTitle: row.service_title,
-        slug: row.slug,
-        clientName: row.client_name,
-        providerName: row.business_name || row.provider_name,
-        selection: selectionSummary(row.selection_json),
-      })),
+      quotes: rows.map((row) => {
+        const versions = versionsByQuote.get(row.id) || []
+        const current = versions.find((version) => version.status === 'vigente')
+          || versions.find((version) => version.status === 'aceptada')
+          || null
+        return {
+          id: row.id,
+          notes: row.notes || '',
+          status: row.status || 'recibida',
+          requestedOn: dateLabel(row.requested_on),
+          eventId: row.event_id === null || row.event_id === undefined ? null : Number(row.event_id),
+          eventName: row.event_name || '',
+          eventDate: dateLabel(row.event_date),
+          guestCount: row.guest_count === null ? null : Number(row.guest_count),
+          serviceId: row.service_id,
+          serviceTitle: row.service_title,
+          slug: row.slug,
+          clientName: row.client_name,
+          providerName: row.business_name || row.provider_name,
+          selection: selectionSummary(row.selection_json),
+          issuedAmountCents: row.issued_amount_cents === null || row.issued_amount_cents === undefined ? null : Number(row.issued_amount_cents),
+          currency: row.currency || 'MXN',
+          conditions: row.conditions_text || '',
+          offerDetail: row.offer_detail || '',
+          validUntil: dateLabel(row.valid_until),
+          issuedOn: dateLabel(row.issued_on),
+          currentVersion: current ? current.versionNumber : null,
+          versions,
+        }
+      }),
+    })
+  })
+
+  app.post('/api/quotes/:quoteId/issue', requireUser, requireRole('proveedor'), async (request, response) => {
+    const quoteId = Number(request.params.quoteId)
+    if (!Number.isInteger(quoteId) || quoteId < 1) {
+      response.status(400).json({ message: 'La cotización no es válida.' })
+      return
+    }
+    const amountCents = readMoney(request.body?.amountCents)
+    if (amountCents === undefined || amountCents === null || amountCents < 1) {
+      response.status(400).json({ message: 'Indica un monto mayor a cero.' })
+      return
+    }
+    const conditions = cleanText(request.body?.conditions, 1000)
+    if (!conditions) {
+      response.status(400).json({ message: 'Escribe las condiciones de la cotización. Admiten hasta 1000 caracteres.' })
+      return
+    }
+    const offerDetail = optionalText(request.body?.offerDetail, 1000)
+    if (offerDetail === null) {
+      response.status(400).json({ message: 'El detalle de la selección admite hasta 1000 caracteres.' })
+      return
+    }
+    const validUntil = readDate(request.body?.validUntil)
+    if (validUntil === undefined) {
+      response.status(400).json({ message: 'La vigencia debe tener formato AAAA-MM-DD.' })
+      return
+    }
+    if (validUntil) {
+      const today = new Date()
+      const todayText = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
+      if (validUntil < todayText) {
+        response.status(400).json({ message: 'La vigencia no puede ser una fecha pasada.' })
+        return
+      }
+    }
+    let versionNumber = 0
+    try {
+      versionNumber = await withTransaction(async (connection) => {
+        const [rows] = await connection.query(
+          `SELECT q.id, q.client_id, q.status, q.issued_amount_cents, q.currency, q.conditions_text, q.offer_detail,
+            DATE_FORMAT(q.valid_until, '%Y-%m-%d') AS valid_until, s.title AS service_title
+           FROM quote_requests q
+           JOIN services s ON s.id = q.service_id
+           WHERE q.id = ? AND s.provider_id = ?
+           LIMIT 1 FOR UPDATE`,
+          [quoteId, request.account.id],
+        )
+        const quote = rows[0]
+        if (!quote) return { status: 404, message: 'No encontramos esa solicitud o no corresponde a tus servicios.' }
+        if (!['recibida', 'modificacion_solicitada', 'emitida'].includes(quote.status)) {
+          return { status: 409, message: 'Esta solicitud ya no admite una cotización formal.' }
+        }
+        const [maxRows] = await connection.query(
+          'SELECT COALESCE(MAX(version_number), 0) AS max_version FROM quote_versions WHERE quote_id = ?',
+          [quote.id],
+        )
+        let nextVersion = Number(maxRows[0].max_version) + 1
+        if (nextVersion === 1 && quote.issued_amount_cents !== null && quote.issued_amount_cents !== undefined) {
+          await connection.query(
+            `INSERT INTO quote_versions
+              (quote_id, version_number, amount_cents, currency, conditions_text, offer_detail, valid_until, author_id, status)
+             VALUES (?, 1, ?, ?, ?, ?, ?, ?, 'reemplazada')`,
+            [quote.id, Number(quote.issued_amount_cents), quote.currency || 'MXN', quote.conditions_text || '', quote.offer_detail || '', quote.valid_until, request.account.id],
+          )
+          nextVersion = 2
+        }
+        await connection.query(
+          `UPDATE quote_versions SET status = 'reemplazada' WHERE quote_id = ? AND status = 'vigente'`,
+          [quote.id],
+        )
+        await connection.query(
+          `INSERT INTO quote_versions
+            (quote_id, version_number, amount_cents, currency, conditions_text, offer_detail, valid_until, author_id, status)
+           VALUES (?, ?, ?, 'MXN', ?, ?, ?, ?, 'vigente')`,
+          [quote.id, nextVersion, amountCents, conditions, offerDetail || '', validUntil, request.account.id],
+        )
+        await connection.query(
+          `UPDATE quote_requests
+           SET issued_amount_cents = ?, currency = 'MXN', conditions_text = ?, offer_detail = ?, valid_until = ?, issued_at = CURRENT_TIMESTAMP, status = 'emitida'
+           WHERE id = ?`,
+          [amountCents, conditions, offerDetail || '', validUntil, quote.id],
+        )
+        if (Number(quote.client_id) !== Number(request.account.id)) {
+          await createNotification(connection, {
+            userId: quote.client_id,
+            type: 'quote_issued',
+            title: 'Cotización emitida',
+            body: `${quote.service_title}: el proveedor envió una cotización formal.`,
+            href: '/eventos',
+            quoteId: quote.id,
+          })
+        }
+        return nextVersion
+      })
+    } catch (error) {
+      if (error?.code === 'ER_DUP_ENTRY') {
+        response.status(409).json({ message: 'Esa versión ya fue registrada. Vuelve a emitir.' })
+        return
+      }
+      throw error
+    }
+    if (versionNumber?.status) {
+      response.status(versionNumber.status).json({ message: versionNumber.message })
+      return
+    }
+    response.json({
+      ok: true,
+      status: 'emitida',
+      issuedAmountCents: amountCents,
+      currency: 'MXN',
+      conditions,
+      offerDetail: offerDetail || '',
+      validUntil,
+      versionNumber,
     })
   })
 
@@ -422,11 +723,22 @@ export const registerPlanning = (app, { requireUser, requireRole }) => {
       response.status(400).json({ message: 'La cotización no es válida.' })
       return
     }
+    const requestedRaw = request.body?.versionNumber
+    let requestedVersion = null
+    if (requestedRaw !== undefined && requestedRaw !== null && requestedRaw !== '') {
+      requestedVersion = Number(requestedRaw)
+      if (!Number.isInteger(requestedVersion) || requestedVersion < 1) {
+        response.status(400).json({ message: 'La versión no es válida.' })
+        return
+      }
+    }
     try {
       const result = await withTransaction(async (connection) => {
         const [rows] = await connection.query(
-          `SELECT q.id, q.status, q.event_id, q.service_id, q.client_id, q.selection_json, pi.estimated_cents
+          `SELECT q.id, q.status, q.event_id, q.service_id, q.client_id, q.selection_json,
+            q.issued_amount_cents, q.conditions_text, pi.estimated_cents, s.provider_id, s.title AS service_title
            FROM quote_requests q
+           JOIN services s ON s.id = q.service_id
            LEFT JOIN planner_items pi ON pi.client_id = q.client_id AND pi.event_id = q.event_id AND pi.service_id = q.service_id
            WHERE q.id = ? AND q.client_id = ?
            LIMIT 1 FOR UPDATE`,
@@ -439,19 +751,57 @@ export const registerPlanning = (app, { requireUser, requireRole }) => {
         if (quote.status === 'rechazada' || quote.status === 'cancelada') {
           return { status: 409, message: 'No puedes aceptar una cotización rechazada o cancelada.' }
         }
-        const amountCents = quote.estimated_cents === null ? null : Number(quote.estimated_cents)
+        const [versions] = await connection.query(
+          `SELECT id, version_number, amount_cents, conditions_text
+           FROM quote_versions
+           WHERE quote_id = ? AND status = 'vigente'
+           LIMIT 1 FOR UPDATE`,
+          [quote.id],
+        )
+        const currentVersion = versions[0] || null
+        if (!currentVersion) {
+          return { status: 409, message: 'Solo puedes contratar una cotización emitida por el proveedor.' }
+        }
+        if (requestedVersion !== null && Number(currentVersion.version_number) !== requestedVersion) {
+          return { status: 409, message: 'Hay una versión más reciente. Solo puedes aceptar la versión vigente.' }
+        }
+        const amountCents = Number(currentVersion.amount_cents)
+        const contractConditions = String(currentVersion.conditions_text || '').slice(0, 500)
         const [existing] = await connection.query(
-          'SELECT id FROM service_contracts WHERE client_id = ? AND event_id = ? AND service_id = ? LIMIT 1 FOR UPDATE',
+          'SELECT id, status FROM service_contracts WHERE client_id = ? AND event_id = ? AND service_id = ? LIMIT 1 FOR UPDATE',
           [request.account.id, quote.event_id, quote.service_id],
         )
+        if (existing[0]?.status === 'cancelado') {
+          return { status: 409, message: 'Este servicio ya tuvo una contratación en el evento. Un contrato cancelado no se vuelve a formalizar.' }
+        }
         if (existing[0]) return { status: 409, message: 'Este servicio ya está contratado en el evento.' }
         await connection.query(
-          `INSERT INTO service_contracts (client_id, event_id, service_id, quote_id, amount_cents, conditions_text, status)
-           VALUES (?, ?, ?, ?, ?, ?, 'vigente')`,
-          [request.account.id, quote.event_id, quote.service_id, quote.id, amountCents, quote.selection_json || ''],
+          `INSERT INTO service_contracts
+            (client_id, event_id, service_id, quote_id, quote_version_id, amount_cents, conditions_text, status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'vigente')`,
+          [request.account.id, quote.event_id, quote.service_id, quote.id, currentVersion ? currentVersion.id : null, amountCents, contractConditions],
         )
+        if (currentVersion) {
+          await connection.query(`UPDATE quote_versions SET status = 'aceptada' WHERE id = ?`, [currentVersion.id])
+        }
         await connection.query(`UPDATE quote_requests SET status = 'aceptada' WHERE id = ?`, [quote.id])
-        return { ok: true, amountCents, eventId: Number(quote.event_id), serviceId: Number(quote.service_id) }
+        if (Number(quote.provider_id) !== Number(request.account.id)) {
+          await createNotification(connection, {
+            userId: quote.provider_id,
+            type: 'contract_created',
+            title: 'Contrato formalizado',
+            body: `${quote.service_title}: el cliente aceptó la cotización vigente.`,
+            href: '/proveedor/contrataciones',
+            quoteId: quote.id,
+          })
+        }
+        return {
+          ok: true,
+          amountCents,
+          eventId: Number(quote.event_id),
+          serviceId: Number(quote.service_id),
+          versionNumber: currentVersion ? Number(currentVersion.version_number) : null,
+        }
       })
       if (result.status) {
         response.status(result.status).json({ message: result.message })
@@ -487,6 +837,21 @@ export const registerPlanning = (app, { requireUser, requireRole }) => {
       return
     }
     await pool.query(`UPDATE quote_requests SET status = 'rechazada' WHERE id = ?`, [quote.id])
+    const [parties] = await pool.query(
+      `SELECT s.provider_id, s.title FROM quote_requests q JOIN services s ON s.id = q.service_id WHERE q.id = ? LIMIT 1`,
+      [quote.id],
+    )
+    const party = parties[0]
+    if (party && Number(party.provider_id) !== Number(request.account.id)) {
+      await createNotification(pool, {
+        userId: party.provider_id,
+        type: 'quote_rejected',
+        title: 'Cotización rechazada',
+        body: `${party.title}: el cliente rechazó la cotización.`,
+        href: '/proveedor/cotizaciones',
+        quoteId: quote.id,
+      })
+    }
     response.json({ ok: true })
   })
 
@@ -518,24 +883,51 @@ export const registerPlanning = (app, { requireUser, requireRole }) => {
       ? `${quote.notes || ''}${quote.notes ? '\n' : ''}[Modificación solicitada] ${notes}`.slice(0, 500)
       : quote.notes
     await pool.query(`UPDATE quote_requests SET status = 'modificacion_solicitada', notes = ? WHERE id = ?`, [mergedNotes, quote.id])
+    const [parties] = await pool.query(
+      `SELECT s.provider_id, s.title FROM quote_requests q JOIN services s ON s.id = q.service_id WHERE q.id = ? LIMIT 1`,
+      [quote.id],
+    )
+    const party = parties[0]
+    if (party && Number(party.provider_id) !== Number(request.account.id)) {
+      await createNotification(pool, {
+        userId: party.provider_id,
+        type: 'modification_requested',
+        title: 'Modificación solicitada',
+        body: `${party.title}: el cliente pidió ajustar la cotización.`,
+        href: '/proveedor/cotizaciones',
+        quoteId: quote.id,
+      })
+    }
     response.json({ ok: true })
   })
 
-  app.get('/api/contracts', requireUser, requireRole('cliente'), async (request, response) => {
+  app.get('/api/contracts', requireUser, requireRole('cliente', 'proveedor'), async (request, response) => {
+    const filters = []
+    const params = []
+    if (request.account.role === 'cliente') {
+      filters.push('sc.client_id = ?')
+      params.push(request.account.id)
+    } else {
+      filters.push('s.provider_id = ?')
+      params.push(request.account.id)
+    }
     const [rows] = await pool.query(
-      `SELECT sc.id, sc.amount_cents, sc.status, sc.conditions_text, DATE_FORMAT(sc.created_at, '%Y-%m-%d') AS hired_on,
+      `SELECT sc.id, sc.amount_cents, sc.status, sc.conditions_text, sc.cancel_reason, DATE_FORMAT(sc.created_at, '%Y-%m-%d') AS hired_on,
         sc.event_id, e.name AS event_name, DATE_FORMAT(e.event_date, '%Y-%m-%d') AS event_date,
         s.id AS service_id, s.title AS service_title, s.image_url, c.slug, c.title AS category_title, c.image_url AS category_image,
-        p.business_name, owner.full_name AS provider_name, sc.quote_id
+        p.business_name, owner.full_name AS provider_name, client.full_name AS client_name,
+        sc.quote_id, sc.quote_version_id, qv.version_number
        FROM service_contracts sc
        JOIN client_events e ON e.id = sc.event_id
        JOIN services s ON s.id = sc.service_id
        JOIN categories c ON c.id = s.category_id
+       JOIN users client ON client.id = sc.client_id
        JOIN users owner ON owner.id = s.provider_id
        LEFT JOIN provider_profiles p ON p.user_id = owner.id
-       WHERE sc.client_id = ?
+       LEFT JOIN quote_versions qv ON qv.id = sc.quote_version_id
+       WHERE ${filters.join(' AND ')}
        ORDER BY sc.id DESC`,
-      [request.account.id],
+      params,
     )
     response.json({
       contracts: rows.map((row) => ({
@@ -552,10 +944,54 @@ export const registerPlanning = (app, { requireUser, requireRole }) => {
         categoryTitle: row.category_title,
         imageUrl: row.image_url || row.category_image || null,
         providerName: row.business_name || row.provider_name || '',
+        clientName: row.client_name || '',
         quoteId: row.quote_id === null ? null : Number(row.quote_id),
+        quoteVersionId: row.quote_version_id === null ? null : Number(row.quote_version_id),
+        versionNumber: row.version_number === null || row.version_number === undefined ? null : Number(row.version_number),
         conditions: row.conditions_text || '',
+        cancelReason: row.cancel_reason || '',
       })),
     })
+  })
+
+  app.post('/api/contracts/:contractId/cancel', requireUser, requireRole('cliente', 'proveedor'), async (request, response) => {
+    const contractId = Number(request.params.contractId)
+    const reason = optionalText(request.body?.reason, 500)
+    if (!Number.isInteger(contractId) || contractId < 1) {
+      response.status(400).json({ message: 'El contrato no es válido.' })
+      return
+    }
+    if (reason === null) {
+      response.status(400).json({ message: 'El motivo admite hasta 500 caracteres.' })
+      return
+    }
+    const ownerFilter = request.account.role === 'cliente' ? 'sc.client_id = ?' : 's.provider_id = ?'
+    const [rows] = await pool.query(
+      `SELECT sc.id, sc.status
+       FROM service_contracts sc
+       JOIN services s ON s.id = sc.service_id
+       WHERE sc.id = ? AND ${ownerFilter}
+       LIMIT 1`,
+      [contractId, request.account.id],
+    )
+    const contract = rows[0]
+    if (!contract) {
+      response.status(404).json({ message: 'No encontramos ese contrato.' })
+      return
+    }
+    if (contract.status === 'cancelado') {
+      response.status(409).json({ message: 'Este contrato ya está cancelado.' })
+      return
+    }
+    if (contract.status !== 'vigente') {
+      response.status(409).json({ message: 'Solo un contrato vigente puede cancelarse.' })
+      return
+    }
+    await pool.query(
+      `UPDATE service_contracts SET status = 'cancelado', cancel_reason = ? WHERE id = ? AND status = 'vigente'`,
+      [reason || '', contract.id],
+    )
+    response.json({ ok: true, status: 'cancelado' })
   })
 
   app.get('/api/providers/:providerId', async (request, response) => {

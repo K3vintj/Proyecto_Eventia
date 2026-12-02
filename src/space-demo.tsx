@@ -98,7 +98,7 @@ const headingFor = (phase: Phase) => {
 
 const CursorMark = () => (
   <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
-    <path d="M5 3.5 19 12.2 11.6 13.4 9.2 20.5 5 3.5Z" fill="#14213d" stroke="#fff" strokeWidth="1.4" strokeLinejoin="round" />
+    <path d="M5 3.5 19 12.2 11.6 13.4 9.2 20.5 5 3.5Z" fill="#2C170D" stroke="#fff" strokeWidth="1.4" strokeLinejoin="round" />
   </svg>
 )
 

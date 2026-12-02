@@ -109,6 +109,27 @@ export type QuoteRecord = {
   clientName: string
   providerName: string
   selection: SavedSelection | null
+  issuedAmountCents: number | null
+  currency: string
+  conditions: string
+  offerDetail: string
+  validUntil: string | null
+  issuedOn: string | null
+  currentVersion: number | null
+  versions: QuoteVersion[]
+}
+
+export type QuoteVersion = {
+  id: number
+  versionNumber: number
+  amountCents: number
+  currency: string
+  conditions: string
+  offerDetail: string
+  validUntil: string | null
+  createdOn: string | null
+  status: string
+  authorName: string
 }
 
 export type ServiceContract = {
@@ -125,8 +146,12 @@ export type ServiceContract = {
   categoryTitle: string
   imageUrl: string | null
   providerName: string
+  clientName: string
   quoteId: number | null
+  quoteVersionId: number | null
+  versionNumber: number | null
   conditions: string
+  cancelReason: string
 }
 
 export type EventInput = {
@@ -174,6 +199,36 @@ export const fetchVenue = (slug: string, serviceId: number) =>
 
 export const fetchEvents = () => requestJson<{ events: ClientEvent[] }>('/api/events')
 
+export type BudgetLine = {
+  serviceId: number
+  title: string
+  kind: 'estimado' | 'cotizado' | 'contratado' | 'pendiente' | 'cancelado'
+  amountCents: number | null
+}
+
+export type BudgetCategory = {
+  slug: string
+  title: string
+  estimatedCents: number
+  quotedCents: number
+  contractedCents: number
+  services: BudgetLine[]
+}
+
+export type EventBudget = {
+  eventId: number
+  eventName: string
+  targetCents: number | null
+  estimatedCents: number
+  quotedCents: number
+  contractedCents: number
+  pendingCount: number
+  categories: BudgetCategory[]
+}
+
+export const fetchEventBudget = (eventId: number) =>
+  requestJson<{ budget: EventBudget }>(`/api/events/${eventId}/budget`)
+
 const eventPayload = (input: EventInput) => ({
   name: input.name,
   eventDate: input.eventDate || null,
@@ -199,8 +254,11 @@ export const updateEvent = (eventId: number, input: EventInput) =>
 export const removePlannerItem = (eventId: number, serviceId: number) =>
   requestJson<{ ok: boolean; budgetCents: number }>(`/api/planner/items/${serviceId}?eventId=${eventId}`, { method: 'DELETE' })
 
-export const acceptQuote = (quoteId: number) =>
-  requestJson<{ ok: boolean; amountCents: number | null; eventId: number; serviceId: number }>(`/api/quotes/${quoteId}/accept`, { method: 'POST' })
+export const acceptQuote = (quoteId: number, versionNumber: number | null) =>
+  requestJson<{ ok: boolean; amountCents: number | null; eventId: number; serviceId: number; versionNumber: number | null }>(`/api/quotes/${quoteId}/accept`, {
+    method: 'POST',
+    body: JSON.stringify({ versionNumber }),
+  })
 
 export const rejectQuote = (quoteId: number) =>
   requestJson<{ ok: boolean }>(`/api/quotes/${quoteId}/reject`, { method: 'POST' })
@@ -211,7 +269,31 @@ export const requestQuoteModification = (quoteId: number, notes: string) =>
     body: JSON.stringify({ notes }),
   })
 
+export type IssuedQuoteInput = {
+  amountCents: number
+  conditions: string
+  offerDetail: string
+  validUntil: string
+}
+
+export const issueQuote = (quoteId: number, input: IssuedQuoteInput) =>
+  requestJson<{ ok: boolean; status: string; issuedAmountCents: number; versionNumber: number }>(`/api/quotes/${quoteId}/issue`, {
+    method: 'POST',
+    body: JSON.stringify({
+      amountCents: input.amountCents,
+      conditions: input.conditions,
+      offerDetail: input.offerDetail,
+      validUntil: input.validUntil || null,
+    }),
+  })
+
 export const fetchContracts = () => requestJson<{ contracts: ServiceContract[] }>('/api/contracts')
+
+export const cancelContract = (contractId: number, reason: string) =>
+  requestJson<{ ok: boolean; status: string }>(`/api/contracts/${contractId}/cancel`, {
+    method: 'POST',
+    body: JSON.stringify({ reason }),
+  })
 
 export const ACTIVE_EVENT_KEY = 'eventia-active-event'
 

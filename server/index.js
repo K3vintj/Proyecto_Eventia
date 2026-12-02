@@ -6,12 +6,14 @@ import bcrypt from 'bcryptjs'
 import mysql from 'mysql2'
 import { registerCatalog } from './catalog.js'
 import { registerPlanning } from './planning.js'
+import { registerNotifications } from './notifications.js'
 import { registerBanquets } from './banquets.js'
 import { registerDecoration } from './decoration.js'
 import { registerMusic } from './music.js'
 import { registerWaitstaff } from './waitstaff.js'
 import { registerFurniture } from './furniture.js'
 import { pool, prepareDatabase, publicUserSelect, toPublicUser } from './db.js'
+import { issueEmailChange, registerAuthFlow } from './auth-flow.js'
 
 if (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 32) {
   throw new Error('SESSION_SECRET debe existir y tener al menos 32 caracteres.')
@@ -153,6 +155,10 @@ app.post('/api/auth/login', async (request, response) => {
     [identifier.toLowerCase(), identifier],
   )
   const account = rows[0]
+  if (account && !account.password_hash) {
+    response.status(401).json({ message: 'Esta cuenta entra con Google. Usa Continuar con Google.' })
+    return
+  }
   const matches = await bcrypt.compare(password, account?.password_hash || dummyHash) && Boolean(account)
   if (!matches) {
     recordAttempt(loginKey)
@@ -298,37 +304,57 @@ app.post('/api/auth/reset-password', async (request, response) => {
 })
 
 app.put('/api/account/profile', requireUser, async (request, response) => {
-  const fullName = String(request.body?.fullName || '').replace(/[\u0000-\u001f]/g, '').trim()
+  const firstName = String(request.body?.firstName || '').replace(/[\u0000-\u001f]/g, '').trim()
+  const lastName = String(request.body?.lastName || '').replace(/[\u0000-\u001f]/g, '').trim()
+  const legacyName = String(request.body?.fullName || '').replace(/[\u0000-\u001f]/g, '').trim()
+  const fullName = firstName || lastName ? `${firstName} ${lastName}`.trim() : legacyName
   const email = String(request.body?.email || '').trim().toLowerCase()
   const avatarUrl = String(request.body?.avatarUrl || '').trim()
   const phone = String(request.body?.phone || '').replace(/[\u0000-\u001f]/g, '').trim()
+  const stateName = String(request.body?.stateName || '').replace(/[\u0000-\u001f]/g, '').trim()
+  const municipality = String(request.body?.municipality || '').replace(/[\u0000-\u001f]/g, '').trim()
+  const removeAvatar = request.body?.avatarUrl === ''
   const fields = {}
   if (fullName.length < 2 || fullName.length > 120) fields.fullName = 'Escribe tu nombre completo.'
+  if (firstName && firstName.length < 2) fields.firstName = 'Escribe tu nombre.'
+  if (lastName && lastName.length < 2) fields.lastName = 'Escribe tus apellidos.'
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 190) fields.email = 'Escribe un correo válido.'
   if (phone && (phone.length < 7 || phone.length > 40 || !/^[0-9+\s()-]+$/.test(phone))) {
     fields.phone = 'Escribe un teléfono válido de 7 a 40 caracteres.'
   }
-  if (avatarUrl && (avatarUrl.length > 500 || !/^https?:\/\//i.test(avatarUrl))) {
-    fields.avatarUrl = 'La foto debe ser una URL http(s) válida de hasta 500 caracteres.'
+  if (avatarUrl && (avatarUrl.length > 500 || !/^https:\/\//i.test(avatarUrl))) {
+    fields.avatarUrl = 'La foto debe ser una URL https de hasta 500 caracteres.'
   }
+  if (stateName.length > 80) fields.stateName = 'El estado es demasiado largo.'
+  if (municipality.length > 120) fields.municipality = 'El municipio es demasiado largo.'
   if (Object.keys(fields).length > 0) {
     response.status(400).json({ message: 'Revisa tu perfil.', fields })
     return
   }
-  const [taken] = await pool.query('SELECT id FROM users WHERE email = ? AND id <> ? LIMIT 1', [email, request.account.id])
-  if (taken[0]) {
-    response.status(409).json({ message: 'Ese correo ya está en uso.', fields: { email: 'Ese correo ya está en uso.' } })
-    return
+  let emailNotice = null
+  let nextEmail = request.account.email
+  if (email !== request.account.email) {
+    const [taken] = await pool.query('SELECT id FROM users WHERE email = ? AND id <> ? LIMIT 1', [email, request.account.id])
+    if (taken[0]) {
+      response.status(409).json({ message: 'Ese correo ya está en uso.', fields: { email: 'Ese correo ya está en uso.' } })
+      return
+    }
+    if (process.env.NODE_ENV !== 'development') {
+      response.status(503).json({ message: 'Para cambiar el correo hace falta el servicio de verificación y todavía no está configurado.' })
+      return
+    }
+    const token = await issueEmailChange(request.account.id, email)
+    emailNotice = {
+      message: 'Guardamos tus datos. El correo nuevo no se aplica hasta que abras el enlace de verificación.',
+      verificationPath: `/verificar-correo/${token}`,
+    }
   }
-  await pool.query('UPDATE users SET full_name = ?, email = ?, avatar_url = ?, phone = ? WHERE id = ?', [
-    fullName,
-    email,
-    avatarUrl || null,
-    phone || null,
-    request.account.id,
-  ])
+  await pool.query(
+    'UPDATE users SET full_name = ?, first_name = ?, last_name = ?, email = ?, avatar_url = ?, phone = ?, state_name = ?, municipality = ? WHERE id = ?',
+    [fullName, firstName || null, lastName || null, nextEmail, removeAvatar ? null : avatarUrl || request.account.avatarUrl, phone || null, stateName || null, municipality || null, request.account.id],
+  )
   const row = await findUser('u.id = ?', request.account.id)
-  response.json({ user: toPublicUser(row) })
+  response.json({ user: toPublicUser(row), emailChange: emailNotice })
 })
 
 app.put('/api/account/password', requireUser, async (request, response) => {
@@ -345,7 +371,11 @@ app.put('/api/account/password', requireUser, async (request, response) => {
   }
   const [rows] = await pool.query('SELECT password_hash FROM users WHERE id = ? LIMIT 1', [request.account.id])
   const account = rows[0]
-  if (!account || !(await bcrypt.compare(currentPassword, account.password_hash))) {
+  if (!account?.password_hash) {
+    response.status(400).json({ message: 'Esta cuenta entra con Google y todavía no tiene contraseña de Eventia.' })
+    return
+  }
+  if (!(await bcrypt.compare(currentPassword, account.password_hash))) {
     response.status(400).json({
       message: 'La contraseña actual no es correcta.',
       fields: { currentPassword: 'La contraseña actual no es correcta.' },
@@ -357,30 +387,88 @@ app.put('/api/account/password', requireUser, async (request, response) => {
   response.json({ ok: true, message: 'Contraseña actualizada.' })
 })
 
+app.put('/api/account/password/create', requireUser, async (request, response) => {
+  const password = String(request.body?.password || '')
+  const confirmPassword = String(request.body?.confirmPassword || '')
+  const [rows] = await pool.query('SELECT password_hash FROM users WHERE id = ? LIMIT 1', [request.account.id])
+  if (rows[0]?.password_hash) {
+    response.status(409).json({ message: 'Esta cuenta ya tiene contraseña. Cámbiala con la contraseña actual.' })
+    return
+  }
+  if (password.length < 8 || password !== confirmPassword) {
+    response.status(400).json({ message: 'La contraseña debe tener al menos 8 caracteres y coincidir con la confirmación.' })
+    return
+  }
+  const passwordHash = await bcrypt.hash(password, 12)
+  await pool.query('UPDATE users SET password_hash = ? WHERE id = ?', [passwordHash, request.account.id])
+  const row = await findUser('u.id = ?', request.account.id)
+  response.json({ ok: true, message: 'Ya puedes entrar también con tu correo y contraseña.', user: toPublicUser(row) })
+})
+
 app.put('/api/provider/profile', requireUser, requireRole('proveedor'), async (request, response) => {
   const businessName = String(request.body?.businessName || '').trim()
   const city = String(request.body?.city || '').trim()
   const description = String(request.body?.description || '').trim()
+  const categorySlug = String(request.body?.categorySlug || '').trim()
+  const address = String(request.body?.address || '').trim()
+  const logoUrl = String(request.body?.logoUrl || '').trim()
+  const socials = {
+    instagram: String(request.body?.instagram || '').trim(),
+    facebook: String(request.body?.facebook || '').trim(),
+    website: String(request.body?.website || '').trim(),
+  }
   const fields = {}
   if (businessName.length < 2) fields.businessName = 'Escribe el nombre del negocio.'
   if (city.length < 2) fields.city = 'Escribe la ciudad donde trabajas.'
   if (description.length > 500) fields.description = 'La descripción admite hasta 500 caracteres.'
+  if (address.length > 200) fields.address = 'La dirección admite hasta 200 caracteres.'
+  if (logoUrl && !/^https:\/\//i.test(logoUrl)) fields.logoUrl = 'El logotipo debe ser una URL https.'
+  if (socials.website && !/^https?:\/\//i.test(socials.website)) fields.website = 'El sitio debe empezar con http:// o https://.'
   if (Object.keys(fields).length > 0) {
     response.status(400).json({ message: 'Revisa el perfil del negocio.', fields })
     return
   }
   await pool.query(
-    `INSERT INTO provider_profiles (user_id, business_name, city, description, is_complete)
-     VALUES (?, ?, ?, ?, 1)
-     ON DUPLICATE KEY UPDATE business_name = VALUES(business_name), city = VALUES(city), description = VALUES(description), is_complete = 1`,
-    [request.account.id, businessName, city, description],
+    `INSERT INTO provider_profiles (user_id, business_name, city, description, is_complete, category_slug, address, logo_url, socials_json)
+     VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)
+     ON DUPLICATE KEY UPDATE business_name = VALUES(business_name), city = VALUES(city), description = VALUES(description), is_complete = 1,
+       category_slug = VALUES(category_slug), address = VALUES(address), logo_url = VALUES(logo_url), socials_json = VALUES(socials_json)`,
+    [request.account.id, businessName, city, description, categorySlug, address, logoUrl || null, JSON.stringify(socials)],
   )
   const row = await findUser('u.id = ?', request.account.id)
   response.json({ user: toPublicUser(row) })
 })
 
+registerAuthFlow(app, { findUser, regenerateSession, saveSession, requireUser, isLimited, recordAttempt, clientKey })
+
+app.use((request, response, next) => {
+  if (!['POST', 'PUT', 'DELETE'].includes(request.method)) {
+    next()
+    return
+  }
+  if (!/^\/api\/(events|quotes|contracts|categories\/[^/]+\/services\/[^/]+\/(quotes|planner))/.test(request.path)) {
+    next()
+    return
+  }
+  if (!request.session?.userId) {
+    next()
+    return
+  }
+  findUser('u.id = ?', request.session.userId)
+    .then((row) => {
+      const user = toPublicUser(row)
+      if (user && user.profileComplete === false) {
+        response.status(403).json({ message: 'Completa tu perfil para continuar.', code: 'profile_incomplete' })
+        return
+      }
+      next()
+    })
+    .catch(next)
+})
+
 registerCatalog(app, { requireUser, requireRole })
 registerPlanning(app, { requireUser, requireRole })
+registerNotifications(app, { requireUser })
 registerBanquets(app, { requireUser, requireRole })
 registerDecoration(app, { requireUser, requireRole })
 registerMusic(app, { requireUser, requireRole })
